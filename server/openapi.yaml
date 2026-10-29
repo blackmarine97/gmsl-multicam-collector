@@ -1,0 +1,217 @@
+openapi: 3.0.3
+info:
+  title: GMSL Collector Status API
+  version: 1.0.0
+  description: |
+    Receives periodic status reports from GMSL collector devices (HTTP POST)
+    and exposes them for dashboards / monitoring.
+
+    Spec-first: this file is the contract. `status_server.py` implements it,
+    and the C++ `StatusAggregator` produces `DeviceStatus` documents.
+    Remote *control* is deliberately not part of this API — it goes over MQTT
+    (`gmsl/{deviceId}/cmd`), so devices behind NAT need no inbound port.
+servers:
+  - url: http://localhost:8080
+paths:
+  /health:
+    get:
+      summary: Liveness probe
+      operationId: health
+      responses:
+        "200":
+          description: Server is up
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+  /api/v1/devices:
+    get:
+      summary: List devices that have reported
+      operationId: listDevices
+      responses:
+        "200":
+          description: Known devices with their last report time
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/DeviceSummary"
+  /api/v1/devices/{deviceId}/status:
+    parameters:
+      - $ref: "#/components/parameters/DeviceId"
+    post:
+      summary: Report device status
+      operationId: reportStatus
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DeviceStatus"
+      responses:
+        "201":
+          description: Accepted and stored
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Accepted"
+        "400":
+          description: Body is not valid JSON or misses required fields
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: deviceId in body does not match the path
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/v1/devices/{deviceId}/status/latest:
+    parameters:
+      - $ref: "#/components/parameters/DeviceId"
+    get:
+      summary: Latest status of one device
+      operationId: getLatestStatus
+      responses:
+        "200":
+          description: Last report received
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeviceStatus"
+        "404":
+          description: Device never reported
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/v1/devices/{deviceId}/status/history:
+    parameters:
+      - $ref: "#/components/parameters/DeviceId"
+      - name: limit
+        in: query
+        schema: { type: integer, minimum: 1, maximum: 1000, default: 50 }
+    get:
+      summary: Recent reports, newest last
+      operationId: getStatusHistory
+      responses:
+        "200":
+          description: Up to `limit` reports
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/DeviceStatus"
+components:
+  parameters:
+    DeviceId:
+      name: deviceId
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: "^[A-Za-z0-9._-]{1,64}$"
+  schemas:
+    DeviceSummary:
+      type: object
+      required: [deviceId, lastSeen, reports]
+      properties:
+        deviceId: { type: string }
+        lastSeen: { type: string, format: date-time, description: server receive time }
+        reports: { type: integer }
+        state: { type: string, enum: [recording, idle] }
+    Accepted:
+      type: object
+      properties:
+        accepted: { type: boolean }
+        receivedAt: { type: string, format: date-time }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string }
+    DeviceStatus:
+      type: object
+      required: [deviceId, timestamp, uptimeSec, state, video, sync, sensors, control]
+      properties:
+        deviceId: { type: string, example: gmsl-sim-01 }
+        timestamp: { type: string, format: date-time, description: device wall clock (UTC) }
+        uptimeSec: { type: number }
+        state: { type: string, enum: [recording, idle] }
+        video:
+          type: object
+          required: [targetFps, syncMode, channels]
+          properties:
+            targetFps: { type: number, minimum: 20, maximum: 30 }
+            syncMode: { type: string, enum: [fsync, freerun] }
+            resolution: { type: string, example: 1920x1080 }
+            segmentDurationSec: { type: number }
+            currentSegmentIndex: { type: integer }
+            channels:
+              type: array
+              items:
+                $ref: "#/components/schemas/ChannelStatus"
+        sync:
+          $ref: "#/components/schemas/SyncStatus"
+        sensors:
+          type: array
+          items:
+            $ref: "#/components/schemas/SensorReading"
+        control:
+          type: object
+          properties:
+            mqttEnabled: { type: boolean }
+            mqttConnected: { type: boolean }
+            commandsReceived: { type: integer }
+            commandsRejected: { type: integer }
+    ChannelStatus:
+      type: object
+      required: [channel, fps]
+      properties:
+        channel: { type: integer }
+        fps: { type: number, description: measured since previous report }
+        framesDelivered: { type: integer }
+        framesLost: { type: integer }
+        triggersMissed: { type: integer }
+        framesEncoded: { type: integer }
+        bytesWritten: { type: integer }
+        bitrateKbps: { type: number }
+        avgEncodeMs: { type: number }
+        encoderQueueDepth: { type: integer }
+        segmentsClosed: { type: integer }
+        errors: { type: integer }
+    SyncStatus:
+      type: object
+      required: [thresholdUs, sets, completeSets, maxSkewUs]
+      properties:
+        thresholdUs: { type: integer, example: 2000 }
+        sets: { type: integer }
+        completeSets: { type: integer }
+        partialSets: { type: integer }
+        outOfSpecSets: { type: integer, description: complete sets with skew > threshold }
+        inSpecRatio: { type: number }
+        meanSkewUs: { type: number }
+        p50SkewUs: { type: integer }
+        p99SkewUs: { type: integer }
+        maxSkewUs: { type: integer }
+        missingFramesPerChannel: { type: array, items: { type: integer } }
+        lateFrames: { type: integer }
+        inputDropped: { type: integer }
+        queueDepth: { type: integer }
+    SensorReading:
+      type: object
+      required: [id, type, unit, values]
+      properties:
+        id: { type: string, example: imu0 }
+        type: { type: string, enum: [temperature, humidity, acceleration] }
+        unit: { type: string, example: "m/s^2" }
+        timestampNs: { type: integer, description: device monotonic clock, same base as video }
+        values:
+          type: object
+          additionalProperties: { type: number }
+          example: { x: 0.01, y: -0.02, z: 9.81 }

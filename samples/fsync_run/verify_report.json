@@ -1,0 +1,71 @@
+{
+  "passed": true,
+  "sets": 901,
+  "completeSets": 899,
+  "thresholdMs": 2.0,
+  "skewUs": {
+    "mean": 321.6856484983315,
+    "p50": 304.684,
+    "p99": 693.775,
+    "max": 783.209
+  },
+  "checks": [
+    {
+      "name": "complete sets within 2.0 ms",
+      "passed": true,
+      "detail": "899/899 in spec, max 783.2 us"
+    },
+    {
+      "name": "complete-set ratio >= 95%",
+      "passed": true,
+      "detail": "899/901 = 99.78% (partial sets = frames lost on a link)"
+    },
+    {
+      "name": "logged skew == recomputed skew",
+      "passed": true,
+      "detail": "0 mismatches"
+    },
+    {
+      "name": "frame files agree with sync log",
+      "passed": true,
+      "detail": "3602 frames cross-checked, 0 mismatches"
+    },
+    {
+      "name": "segments aligned across channels",
+      "passed": true,
+      "detail": "3 segments x 4 ch, 0 sets split across segment boundaries"
+    },
+    {
+      "name": "every segment starts with a keyframe",
+      "passed": true,
+      "detail": "0 bad: []"
+    },
+    {
+      "name": "per-channel frame rate in 20..30 fps",
+      "passed": true,
+      "detail": "ch0=30.0, ch1=29.99, ch2=30.0, ch3=30.0"
+    }
+  ],
+  "channels": {
+    "0": {
+      "median_ms": 33.339,
+      "fps": 30.0,
+      "stdev_ms": 0.224
+    },
+    "1": {
+      "median_ms": 33.345,
+      "fps": 29.99,
+      "stdev_ms": 0.201
+    },
+    "2": {
+      "median_ms": 33.335,
+      "fps": 30.0,
+      "stdev_ms": 0.212
+    },
+    "3": {
+      "median_ms": 33.336,
+      "fps": 30.0,
+      "stdev_ms": 0.224
+    }
+  }
+}

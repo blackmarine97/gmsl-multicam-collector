@@ -1,0 +1,54 @@
+#pragma once
+
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "app/RecordingController.hpp"
+#include "capture/ICameraSource.hpp"
+#include "net/MqttClient.hpp"
+#include "net/MqttControlChannel.hpp"
+#include "net/StatusReporter.hpp"
+#include "sensor/SensorRecorder.hpp"
+#include "storage/ChannelRecorder.hpp"
+#include "sync/SyncMonitor.hpp"
+#include "sync/SyncStage.hpp"
+
+namespace gmsl {
+
+/// Read-only view over all components that turns their counters into the
+/// DeviceStatus JSON document. Rates (fps, kbps) are derived from the delta
+/// between two consecutive snapshots.
+class StatusAggregator final : public IStatusProvider {
+public:
+    struct Sources {
+        std::string deviceId;
+        const IClock* clock{nullptr};
+        std::string syncMode;
+        std::string resolution;
+        std::vector<ICameraSource*> cameras;
+        std::vector<ChannelRecorder*> recorders;
+        SyncStage* syncStage{nullptr};
+        SyncMonitor* syncMonitor{nullptr};
+        SegmentScheduler* scheduler{nullptr};
+        RecordingController* controller{nullptr};
+        SensorSnapshotCache* sensors{nullptr};       // optional
+        mqtt::Client* mqttClient{nullptr};            // optional
+        MqttControlChannel* controlChannel{nullptr};  // optional
+    };
+
+    explicit StatusAggregator(Sources sources);
+    nlohmann::json collectStatus() override;
+
+private:
+    Sources s_;
+    const TimestampNs startedAt_;
+    std::mutex mutex_;
+    TimestampNs lastAt_;
+    std::vector<std::uint64_t> lastFrames_;
+    std::vector<std::uint64_t> lastBytes_;
+};
+
+nlohmann::json toJson(const SyncReport& report);
+
+}  // namespace gmsl

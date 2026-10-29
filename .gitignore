@@ -1,0 +1,8 @@
+build*/
+output*/
+status-data/
+__pycache__/
+*.part
+.vscode/
+.idea/
+compile_commands.json

@@ -1,0 +1,63 @@
+{
+  // Every key is optional; missing keys keep the built-in default (see AppConfig.hpp).
+  "deviceId": "gmsl-sim-01",
+  "outputDir": "output",
+  "durationSec": 0,
+  "logLevel": "info",
+
+  "video": {
+    "channels": 4,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "minFps": 20,
+    "maxFps": 30,
+    "syncMode": "fsync",
+    "segmentSeconds": 10,
+    "bitrateKbps": 4000,
+    "preset": "ultrafast",
+    "tune": "zerolatency",
+    "profile": "high",
+    "keyintSeconds": 1.0,
+    "encoderThreads": 0,
+    "captureQueue": 64,
+    "encoderQueue": 30
+  },
+
+  "simulation": {
+    "jitterStdUs": 150,
+    "maxSensorOffsetUs": 300,
+    "latencyMinMs": 3,
+    "latencyMaxMs": 15,
+    "dropProbability": 0.0005,
+    "freeRunPpm": 50,
+    "seed": 42
+  },
+
+  "sync": {
+    "maxSkewMs": 2.0,
+    "matchWindowMs": 10,
+    "maxWaitMs": 100
+  },
+
+  "sensors": {
+    "enabled": true,
+    "temperatureHz": 1,
+    "humidityHz": 1,
+    "accelerometerHz": 100
+  },
+
+  "status": {
+    "enabled": true,
+    "baseUrl": "http://localhost:8080",
+    "intervalSec": 5,
+    "timeoutMs": 2000
+  },
+
+  "mqtt": {
+    "enabled": true,
+    "host": "localhost",
+    "port": 1883,
+    "keepAliveSec": 30
+  }
+}

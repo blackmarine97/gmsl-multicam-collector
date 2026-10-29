@@ -1,0 +1,153 @@
+#include <gtest/gtest.h>
+
+#include <filesystem>
+#include <mutex>
+
+#include "codec/X264Encoder.hpp"
+#include "storage/ChannelRecorder.hpp"
+#include "storage/H264SegmentFileWriter.hpp"
+#include "support/H264Inspector.hpp"
+#include "support/TestFrames.hpp"
+
+using namespace gmsl;
+using gmsl::test::makeFrame;
+
+namespace {
+constexpr TimestampNs kPeriod = 33'333'333;
+
+/// Fake encoder: one packet per frame, keyframe on first frame after open() or when forced.
+class FakeEncoder final : public IVideoEncoder {
+public:
+    explicit FakeEncoder(int& opens) : opens_(opens) {}
+    void open(const EncoderSettings& s) override {
+        ++opens_;
+        lastSettings = s;
+        open_ = true;
+        first_ = true;
+    }
+    std::vector<EncodedPacket> encode(const VideoFrame& f, bool force) override {
+        EncodedPacket p{{0, 0, 0, 1, 0x65}, f.captureTsNs / kNsPerUs, first_ || force};
+        first_ = false;
+        return {p};
+    }
+    std::vector<EncodedPacket> flush() override {
+        open_ = false;
+        return {};
+    }
+    bool isOpen() const override { return open_; }
+    EncoderSettings lastSettings;
+
+private:
+    int& opens_;
+    bool open_{false};
+    bool first_{true};
+};
+
+struct WriterLog {
+    std::mutex m;
+    std::vector<std::string> events;
+    std::vector<FrameRecord> records;
+    void add(std::string e) {
+        std::lock_guard lock(m);
+        events.push_back(std::move(e));
+    }
+};
+
+class FakeWriter final : public ISegmentWriter {
+public:
+    explicit FakeWriter(WriterLog& log) : log_(log) {}
+    void open(const SegmentInfo& i) override {
+        open_ = true;
+        log_.add("open:" + std::to_string(i.index));
+    }
+    void write(const EncodedPacket& p, const FrameRecord& r) override {
+        log_.add(p.keyframe ? "K" : "P");
+        std::lock_guard lock(log_.m);
+        log_.records.push_back(r);
+    }
+    void close() override {
+        open_ = false;
+        log_.add("close");
+    }
+    bool isOpen() const override { return open_; }
+    std::uint64_t bytesWritten() const override { return 0; }
+
+private:
+    WriterLog& log_;
+    bool open_{false};
+};
+
+EncodeJob frameJob(std::uint64_t setId, std::uint64_t segment, bool force = false) {
+    return {EncodeJob::Kind::Frame, makeFrame(0, static_cast<TimestampNs>(setId) * kPeriod + kNsPerSec), setId, segment,
+            force};
+}
+}  // namespace
+
+TEST(ChannelRecorder, RotatesSegmentsAndReopensEncoder) {
+    int opens = 0;
+    WriterLog log;
+    {
+        ChannelRecorder rec(0, std::make_unique<FakeEncoder>(opens), EncoderSettings{}, std::make_unique<FakeWriter>(log), 8);
+        rec.start();
+        rec.submit(frameJob(0, 0));
+        rec.submit(frameJob(1, 0));
+        rec.submit(frameJob(2, 1));  // new segment index -> rotate
+        rec.submit(frameJob(3, 1, /*force*/ true));
+        rec.submit({EncodeJob::Kind::CloseSegment, {}, 0, 0, false});
+        rec.submit(frameJob(4, 2));
+        rec.stop();
+        EXPECT_EQ(rec.stats().framesEncoded, 5u);
+        EXPECT_EQ(rec.stats().segmentsClosed, 3u);
+    }
+    EXPECT_EQ(opens, 3) << "one encoder session per segment";
+    const std::vector<std::string> expected = {"open:0", "K", "P", "close", "open:1", "K", "K",
+                                               "close",  "open:2", "K", "close"};
+    EXPECT_EQ(log.events, expected);
+    ASSERT_EQ(log.records.size(), 5u);
+    for (std::size_t i = 0; i < 5; ++i) EXPECT_EQ(log.records[i].setId, i) << "pts->record mapping";
+}
+
+TEST(ChannelRecorder, BitrateChangeAppliesAtNextSegment) {
+    int opens = 0;
+    WriterLog log;
+    auto encoder = std::make_unique<FakeEncoder>(opens);
+    FakeEncoder* raw = encoder.get();
+    EncoderSettings s;
+    s.bitrateKbps = 4000;
+    ChannelRecorder rec(0, std::move(encoder), s, std::make_unique<FakeWriter>(log), 8);
+    rec.start();
+    rec.submit(frameJob(0, 0));
+    rec.setBitrateKbps(1500);
+    rec.submit(frameJob(1, 1));
+    rec.stop();
+    EXPECT_EQ(raw->lastSettings.bitrateKbps, 1500);
+}
+
+TEST(ChannelRecorder, RealEncoderSegmentsAreIndependentlyDecodable) {
+    const auto dir = std::filesystem::temp_directory_path() / "gmsl_recorder_test";
+    std::filesystem::remove_all(dir);
+    auto manifest = std::make_shared<SegmentManifest>(dir / "segments.csv");
+    EncoderSettings s;
+    s.threads = 1;
+    s.keyintFrames = 1000;  // only segment starts should be IDR
+    {
+        ChannelRecorder rec(2, std::make_unique<X264Encoder>(), s, std::make_unique<H264SegmentFileWriter>(dir, manifest), 8);
+        rec.start();
+        for (std::uint64_t i = 0; i < 20; ++i)
+            rec.submit({EncodeJob::Kind::Frame, makeFrame(2, static_cast<TimestampNs>(i) * kPeriod, 160, 120, i), i,
+                        i / 10, false});
+        rec.stop();
+    }
+    for (const char* name : {"ch2/ch2_seg000000.h264", "ch2/ch2_seg000001.h264"}) {
+        const auto nals = gmsl::test::nalTypes(gmsl::test::readFile(dir / name));
+        ASSERT_GE(nals.size(), 3u) << name;
+        // Segment begins SPS, PPS (SEI allowed), then an IDR slice.
+        EXPECT_EQ(nals[0], 7) << name;
+        EXPECT_EQ(nals[1], 8) << name;
+        const auto firstSlice = std::find_if(nals.begin(), nals.end(), [](int t) { return t == 1 || t == 5; });
+        ASSERT_NE(firstSlice, nals.end());
+        EXPECT_EQ(*firstSlice, 5) << name;
+    }
+    EXPECT_FALSE(std::filesystem::exists(dir / "ch2/ch2_seg000000.h264.part"));
+    std::filesystem::remove_all(dir);
+}

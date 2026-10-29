@@ -1,0 +1,7 @@
+{
+  // Used by the collector container in docker-compose.yml: service names as hosts.
+  "deviceId": "gmsl-sim-01",
+  "outputDir": "/data",
+  "status": { "baseUrl": "http://status-server:8080", "intervalSec": 5 },
+  "mqtt": { "host": "mosquitto", "port": 1883 }
+}

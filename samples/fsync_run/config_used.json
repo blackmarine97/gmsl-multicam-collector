@@ -1,0 +1,58 @@
+{
+  "deviceId": "gmsl-sim-01",
+  "durationSec": 30.0,
+  "logLevel": "info",
+  "mqtt": {
+    "enabled": false,
+    "host": "localhost",
+    "keepAliveSec": 30,
+    "password": "",
+    "port": 1883,
+    "username": ""
+  },
+  "outputDir": "/home/bae/demo",
+  "sensors": {
+    "accelerometerHz": 100.0,
+    "enabled": true,
+    "humidityHz": 1.0,
+    "temperatureHz": 1.0
+  },
+  "simulation": {
+    "dropProbability": 0.0005,
+    "freeRunPpm": 50.0,
+    "jitterStdUs": 150.0,
+    "latencyMaxMs": 15.0,
+    "latencyMinMs": 3.0,
+    "maxSensorOffsetUs": 300.0,
+    "seed": 42
+  },
+  "status": {
+    "baseUrl": "http://127.0.0.1:8080",
+    "enabled": true,
+    "intervalSec": 5.0,
+    "timeoutMs": 2000
+  },
+  "sync": {
+    "matchWindowMs": 10.0,
+    "maxSkewMs": 2.0,
+    "maxWaitMs": 100.0
+  },
+  "video": {
+    "bitrateKbps": 4000,
+    "captureQueue": 64,
+    "channels": 4,
+    "encoderQueue": 30,
+    "encoderThreads": 0,
+    "fps": 30.0,
+    "height": 1080,
+    "keyintSeconds": 1.0,
+    "maxFps": 30.0,
+    "minFps": 20.0,
+    "preset": "ultrafast",
+    "profile": "high",
+    "segmentSeconds": 10.0,
+    "syncMode": "fsync",
+    "tune": "zerolatency",
+    "width": 1920
+  }
+}

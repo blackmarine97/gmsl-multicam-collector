@@ -1,0 +1,127 @@
+{
+  "control": {
+    "mqttConnected": false,
+    "mqttEnabled": false
+  },
+  "deviceId": "gmsl-sim-01",
+  "sensors": [
+    {
+      "id": "humidity0",
+      "timestampNs": 469234484551,
+      "type": "humidity",
+      "unit": "%RH",
+      "values": {
+        "value": 45.5148
+      }
+    },
+    {
+      "id": "imu0",
+      "timestampNs": 469364470610,
+      "type": "acceleration",
+      "unit": "m/s^2",
+      "values": {
+        "x": -0.0102,
+        "y": -0.0571,
+        "z": 9.7796
+      }
+    },
+    {
+      "id": "temp0",
+      "timestampNs": 469234464594,
+      "type": "temperature",
+      "unit": "degC",
+      "values": {
+        "value": 24.9894
+      }
+    }
+  ],
+  "state": "recording",
+  "sync": {
+    "completeSets": 752,
+    "inSpecRatio": 1.0,
+    "inputDropped": 0,
+    "lateFrames": 0,
+    "maxSkewUs": 767,
+    "meanSkewUs": 322.1,
+    "missingFramesPerChannel": [
+      0,
+      0,
+      2,
+      0
+    ],
+    "outOfSpecSets": 0,
+    "p50SkewUs": 310,
+    "p99SkewUs": 700,
+    "partialSets": 2,
+    "queueDepth": 0,
+    "sets": 754,
+    "thresholdUs": 2000
+  },
+  "timestamp": "2026-10-16T05:35:48.033Z",
+  "uptimeSec": 25.14,
+  "video": {
+    "channels": [
+      {
+        "avgEncodeMs": 7.22,
+        "bitrateKbps": 466.0,
+        "bytesWritten": 1497772,
+        "channel": 0,
+        "encoderQueueDepth": 0,
+        "errors": 0,
+        "fps": 29.94,
+        "framesDelivered": 754,
+        "framesEncoded": 754,
+        "framesLost": 0,
+        "segmentsClosed": 2,
+        "triggersMissed": 0
+      },
+      {
+        "avgEncodeMs": 7.2,
+        "bitrateKbps": 465.0,
+        "bytesWritten": 1499908,
+        "channel": 1,
+        "encoderQueueDepth": 0,
+        "errors": 0,
+        "fps": 29.94,
+        "framesDelivered": 754,
+        "framesEncoded": 754,
+        "framesLost": 0,
+        "segmentsClosed": 2,
+        "triggersMissed": 0
+      },
+      {
+        "avgEncodeMs": 7.24,
+        "bitrateKbps": 443.0,
+        "bytesWritten": 1396803,
+        "channel": 2,
+        "encoderQueueDepth": 0,
+        "errors": 0,
+        "fps": 29.94,
+        "framesDelivered": 752,
+        "framesEncoded": 752,
+        "framesLost": 2,
+        "segmentsClosed": 2,
+        "triggersMissed": 0
+      },
+      {
+        "avgEncodeMs": 7.23,
+        "bitrateKbps": 456.0,
+        "bytesWritten": 1442952,
+        "channel": 3,
+        "encoderQueueDepth": 0,
+        "errors": 0,
+        "fps": 29.94,
+        "framesDelivered": 754,
+        "framesEncoded": 754,
+        "framesLost": 0,
+        "segmentsClosed": 2,
+        "triggersMissed": 0
+      }
+    ],
+    "currentSegmentIndex": 2,
+    "resolution": "1920x1080",
+    "segmentDurationSec": 10.0,
+    "syncMode": "fsync",
+    "targetFps": 30.0
+  }
+}

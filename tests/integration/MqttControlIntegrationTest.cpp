@@ -1,0 +1,144 @@
+#include <gtest/gtest.h>
+
+#include <filesystem>
+#include <thread>
+
+#include "app/Application.hpp"
+#include "net/MqttClient.hpp"
+#include "net/MqttControlChannel.hpp"
+#include "support/FakeMqttBroker.hpp"
+
+using namespace gmsl;
+using namespace std::chrono_literals;
+
+namespace {
+mqtt::ClientConfig clientConfig(std::uint16_t port) {
+    mqtt::ClientConfig c;
+    c.host = "127.0.0.1";
+    c.port = port;
+    c.connect.clientId = "dev1";
+    c.connect.keepAliveSec = 2;
+    c.reconnectMin = 50ms;
+    c.reconnectMax = 200ms;
+    return c;
+}
+
+struct EchoHandler final : ICommandHandler {
+    std::atomic<int> calls{0};
+    CommandResult execute(const nlohmann::json& p) override {
+        ++calls;
+        return CommandResult::success("echo", p);
+    }
+    std::string description() const override { return "echo"; }
+};
+}  // namespace
+
+TEST(MqttControlIntegration, CommandRoundTripWithAck) {
+    test::FakeMqttBroker broker;
+    mqtt::Client client(clientConfig(broker.port()));
+    CommandDispatcher dispatcher;
+    auto handler = std::make_unique<EchoHandler>();
+    EchoHandler* echo = handler.get();
+    dispatcher.registerHandler("echo", std::move(handler));
+    MqttControlChannel channel(client, dispatcher, "dev1");
+    channel.attach();
+    client.start();
+
+    ASSERT_TRUE(broker.waitForSubscription("gmsl/dev1/cmd", 3s));
+    const auto online = broker.waitForPublish("gmsl/dev1/online", 2s);
+    ASSERT_TRUE(online);
+    EXPECT_EQ(online->payload, "true");
+    EXPECT_TRUE(online->retain);
+
+    ASSERT_TRUE(broker.publishToClient("gmsl/dev1/cmd", R"({"id":"r1","command":"echo","params":{"v":3}})"));
+    const auto ack = broker.waitForPublish("gmsl/dev1/cmd/ack", 2s);
+    ASSERT_TRUE(ack);
+    const auto j = nlohmann::json::parse(ack->payload);
+    EXPECT_EQ(j["id"], "r1");
+    EXPECT_EQ(j["ok"], true);
+    EXPECT_EQ(j["data"]["v"], 3);
+    EXPECT_EQ(echo->calls.load(), 1);
+
+    // Garbage payload is answered with an error ack, not dropped silently.
+    ASSERT_TRUE(broker.publishToClient("gmsl/dev1/cmd", "{oops"));
+    const auto nack = broker.waitForPublish("gmsl/dev1/cmd/ack", 2s);
+    ASSERT_TRUE(nack);
+    EXPECT_EQ(nlohmann::json::parse(nack->payload)["ok"], false);
+    EXPECT_EQ(channel.commandsRejected(), 1u);
+
+    const auto connect = broker.lastConnect();
+    ASSERT_TRUE(connect);
+    EXPECT_EQ(connect->clientId, "dev1");
+    client.stop();
+}
+
+TEST(MqttControlIntegration, ReconnectsAndResubscribesAfterConnectionLoss) {
+    test::FakeMqttBroker broker;
+    mqtt::Client client(clientConfig(broker.port()));
+    client.subscribe("gmsl/dev1/cmd");
+    std::atomic<int> received{0};
+    client.onMessage([&](const mqtt::PublishMessage&) { ++received; });
+    client.start();
+    ASSERT_TRUE(broker.waitForSubscription("gmsl/dev1/cmd", 3s));
+
+    broker.dropClient();
+    // Wait for the second session.
+    for (int i = 0; i < 100 && broker.connectCount() < 2; ++i) std::this_thread::sleep_for(20ms);
+    EXPECT_EQ(broker.connectCount(), 2);
+    ASSERT_TRUE(broker.waitForSubscription("gmsl/dev1/cmd", 3s)) << "subscription restored";
+    for (int i = 0; i < 100 && !client.isConnected(); ++i) std::this_thread::sleep_for(10ms);
+    ASSERT_TRUE(broker.publishToClient("gmsl/dev1/cmd", R"({"command":"ping"})"));
+    for (int i = 0; i < 100 && received.load() == 0; ++i) std::this_thread::sleep_for(10ms);
+    EXPECT_EQ(received.load(), 1);
+    client.stop();
+}
+
+TEST(MqttControlIntegration, KeepAlivePingsAreSent) {
+    test::FakeMqttBroker broker;
+    auto cfg = clientConfig(broker.port());
+    cfg.connect.keepAliveSec = 1;  // ping after ~0.5 s idle
+    mqtt::Client client(cfg);
+    client.start();
+    std::this_thread::sleep_for(2500ms);
+    EXPECT_TRUE(client.isConnected()) << "PINGRESP keeps the session alive";
+    EXPECT_EQ(broker.connectCount(), 1) << "no reconnect needed";
+    client.stop();
+}
+
+/// Full stack: broker -> MQTT -> dispatcher -> RecordingController -> pipeline.
+TEST(MqttControlIntegration, RemoteCommandsChangeRunningPipeline) {
+    test::FakeMqttBroker broker;
+    AppConfig cfg;
+    cfg.deviceId = "rig1";
+    cfg.outputDir = (std::filesystem::temp_directory_path() / "gmsl_mqtt_it").string();
+    std::filesystem::remove_all(cfg.outputDir);
+    cfg.video.width = 320;
+    cfg.video.height = 240;
+    cfg.video.encoderThreads = 1;
+    cfg.status.enabled = false;
+    cfg.mqtt.host = "127.0.0.1";
+    cfg.mqtt.port = broker.port();
+
+    Application app(cfg);
+    app.start();
+    ASSERT_TRUE(broker.waitForSubscription("gmsl/rig1/cmd", 3s));
+
+    auto send = [&](const std::string& payload) {
+        EXPECT_TRUE(broker.publishToClient("gmsl/rig1/cmd", payload));
+        auto ack = broker.waitForPublish("gmsl/rig1/cmd/ack", 2s);
+        return ack ? nlohmann::json::parse(ack->payload) : nlohmann::json();
+    };
+
+    EXPECT_EQ(send(R"({"command":"set_fps","params":{"fps":25}})")["ok"], true);
+    EXPECT_EQ(send(R"({"command":"set_fps","params":{"fps":120}})")["ok"], false) << "out of 20..30 range";
+    EXPECT_EQ(send(R"({"command":"stop_recording"})")["ok"], true);
+    std::this_thread::sleep_for(1000ms);
+
+    const auto status = app.status();
+    EXPECT_EQ(status["state"], "idle");
+    EXPECT_DOUBLE_EQ(status["video"]["targetFps"].get<double>(), 25.0);
+    const double fps = status["video"]["channels"][0]["fps"].get<double>();
+    EXPECT_NEAR(fps, 25.0, 2.5) << "trigger rate changed for all cameras";
+    EXPECT_EQ(status["control"]["mqttConnected"], true);
+    app.stop();
+}

@@ -1,0 +1,56 @@
+set(GMSL_WARNINGS -Wall -Wextra -Wpedantic -Wshadow -Wnon-virtual-dtor -Wold-style-cast)
+
+# One static library per module. Dependencies point one way only:
+#   core <- capture, sync, codec, storage, sensor, control <- net <- app
+function(gmsl_module name)
+    cmake_parse_arguments(M "" "" "SOURCES;DEPS" ${ARGN})
+    add_library(${name} STATIC ${M_SOURCES})
+    target_include_directories(${name} PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(${name} PUBLIC ${M_DEPS})
+    target_compile_options(${name} PRIVATE ${GMSL_WARNINGS})
+endfunction()
+
+gmsl_module(gmsl_core
+    SOURCES core/Clock.cpp core/FrameBufferPool.cpp core/Histogram.cpp core/Logger.cpp core/TimeFormat.cpp
+            ${GMSL_TSAN_SHIM}
+    DEPS Threads::Threads)
+
+gmsl_module(gmsl_capture
+    SOURCES capture/FsyncTriggerGenerator.cpp capture/SimulatedGmslCamera.cpp capture/TestPattern.cpp
+    DEPS gmsl_core)
+
+gmsl_module(gmsl_sync
+    SOURCES sync/FrameSynchronizer.cpp sync/SyncStage.cpp sync/SyncMonitor.cpp sync/SyncCsvLogger.cpp
+    DEPS gmsl_core)
+
+gmsl_module(gmsl_codec
+    SOURCES codec/X264Encoder.cpp
+    DEPS gmsl_core gmsl_x264)
+
+gmsl_module(gmsl_storage
+    SOURCES storage/SegmentScheduler.cpp storage/SegmentManifest.cpp storage/H264SegmentFileWriter.cpp
+            storage/ChannelRecorder.cpp storage/RecordingDispatcher.cpp
+    DEPS gmsl_core gmsl_sync)
+
+gmsl_module(gmsl_sensor
+    SOURCES sensor/SimulatedSensors.cpp sensor/SensorSampler.cpp sensor/SensorRecorder.cpp
+    DEPS gmsl_core gmsl_storage)
+
+gmsl_module(gmsl_control
+    SOURCES control/ControlCommand.cpp control/RecordingCommands.cpp
+    DEPS nlohmann_json::nlohmann_json)
+
+gmsl_module(gmsl_net
+    SOURCES net/TcpSocket.cpp net/MqttCodec.cpp net/MqttClient.cpp net/MqttControlChannel.cpp
+            net/HttpClient.cpp net/StatusReporter.cpp
+    DEPS gmsl_core gmsl_control httplib::httplib nlohmann_json::nlohmann_json)
+
+gmsl_module(gmsl_app
+    SOURCES app/AppConfig.cpp app/Application.cpp app/CommandLine.cpp app/RecordingController.cpp
+            app/StatusAggregator.cpp
+    DEPS gmsl_capture gmsl_sync gmsl_codec gmsl_storage gmsl_sensor gmsl_control gmsl_net)
+
+add_executable(gmsl_collector app/main.cpp)
+target_link_libraries(gmsl_collector PRIVATE gmsl_app)
+target_compile_options(gmsl_collector PRIVATE ${GMSL_WARNINGS})
+install(TARGETS gmsl_collector RUNTIME DESTINATION bin)

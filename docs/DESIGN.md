@@ -1,0 +1,624 @@
+# 설계 문서
+
+> 다이어그램은 Mermaid로 작성했습니다. GitHub에서 바로 렌더링됩니다.
+
+## 목차
+1. [요구사항과 설계 대응](#1-요구사항과-설계-대응)
+2. [아키텍처 개요](#2-아키텍처-개요)
+3. [모듈 구조와 의존 방향](#3-모듈-구조와-의존-방향)
+4. [클래스 다이어그램](#4-클래스-다이어그램)
+5. [동기화 설계](#5-동기화-설계)
+6. [시퀀스 다이어그램](#6-시퀀스-다이어그램)
+7. [Producer–Consumer와 흐름 제어](#7-producerconsumer와-흐름-제어)
+8. [인코딩과 파일 분할](#8-인코딩과-파일-분할)
+9. [네트워크: HTTP·MQTT·OpenAPI](#9-네트워크-httpmqttopenapi)
+10. [SOLID 적용](#10-solid-적용)
+11. [오류 처리와 장애 격리](#11-오류-처리와-장애-격리)
+12. [테스트 전략](#12-테스트-전략)
+13. [실제 하드웨어로 옮길 때](#13-실제-하드웨어로-옮길-때)
+14. [한계와 개선 방향](#14-한계와-개선-방향)
+
+---
+
+## 1. 요구사항과 설계 대응
+
+| 요구사항 | 설계 | 근거 위치 |
+|---|---|---|
+| 3~4채널 2MP 20~30fps **비동기 캡처** | 채널마다 독립 스레드(`SimulatedGmslCamera`). 프레임마다 3~15 ms 무작위 전송 지연 → 채널 간 도착 순서가 매번 다름 | `capture/` |
+| 채널 간 타임스탬프 차이 **≤ 2 ms** | ① 공유 FSYNC 트리거(하드웨어 동기 노출) ② 캡처 시각 기준 그룹핑(`FrameSynchronizer`) ③ 세트마다 skew 측정·판정·기록 ④ 외부 스크립트로 독립 검증 | §5 |
+| libx264 H.264 인코딩 | `IVideoEncoder` ← `X264Encoder`(pimpl). 채널당 인코더 스레드 1개 | §8 |
+| 정해진 간격마다 파일 분할 | `SegmentScheduler`가 세트 단위로 분할 결정 → 모든 채널이 같은 세트에서 분할. 세그먼트마다 인코더를 새로 열어 SPS/PPS/IDR로 시작 | §8 |
+| 온도·습도·가속도 수집 | `ISensor` 구현 3종, EDF 스케줄러 1스레드(`SensorSampler`), 비동기 기록(`SensorRecorder`). 영상과 같은 시계 사용 | `sensor/` |
+| HTTP POST 상태 보고 | `StatusReporter` → `IHttpClient`(cpp-httplib). 주기 보고 + 즉시 보고 + 지수 백오프 | §9 |
+| MQTT 제어 명령 수신 | MQTT 3.1.1 클라이언트 직접 구현(코덱/전송 분리), `CommandDispatcher` + 명령별 핸들러 | §9 |
+| OpenAPI 서버 Docker 연동 | spec-first `openapi.yaml` → Python 서버 구현, Swagger UI, Prism 목 서버, compose | §9 |
+| C++17, SOLID, Producer–Consumer | §7, §10 | |
+| 유닛·통합 테스트 | 66 + 12 (C++), 5 (Python), 새니타이저 빌드 | §12 |
+
+## 2. 아키텍처 개요
+
+### 2.1 데이터 흐름
+
+```mermaid
+flowchart LR
+    subgraph Capture["캡처 (채널당 스레드)"]
+        T[FsyncTriggerGenerator<br/>30 Hz 공유 펄스]
+        C0[Camera ch0]
+        C1[Camera ch1]
+        C2[Camera ch2]
+        C3[Camera ch3]
+        T -. pulse .-> C0 & C1 & C2 & C3
+    end
+
+    Q1[["BoundedQueue&lt;VideoFrame&gt;<br/>MPSC · DropOldest"]]
+    C0 & C1 & C2 & C3 --> Q1
+
+    subgraph Sync["동기화 (1 스레드)"]
+        S[SyncStage → FrameSynchronizer]
+    end
+    Q1 --> S
+
+    S -->|SyncedFrameSet| M[SyncMonitor<br/>skew 통계]
+    S -->|SyncedFrameSet| L[SyncCsvLogger<br/>sync_log.csv]
+    S -->|SyncedFrameSet| D[RecordingDispatcher<br/>녹화 on/off · 세그먼트 번호 · IDR 요청]
+
+    subgraph Encode["인코딩·저장 (채널당 스레드)"]
+        R0[ChannelRecorder ch0<br/>x264 → .h264]
+        R1[ChannelRecorder ch1]
+        R2[ChannelRecorder ch2]
+        R3[ChannelRecorder ch3]
+    end
+    D -->|"Queue · Block"| R0 & R1 & R2 & R3
+
+    subgraph Sensors["센서"]
+        SS[SensorSampler<br/>EDF 1 스레드] --> SR[SensorRecorder<br/>Queue · 스레드 · CSV]
+        SS --> SC[SensorSnapshotCache]
+    end
+
+    subgraph Net["원격"]
+        AG[StatusAggregator] --> RP[StatusReporter] -->|HTTP POST| SV[(status-server<br/>OpenAPI)]
+        BR[(MQTT broker)] -->|gmsl/id/cmd| MC[MqttClient] --> CH[MqttControlChannel] --> CD[CommandDispatcher] --> RC[RecordingController]
+        CH -->|gmsl/id/cmd/ack| BR
+    end
+    RC -. 제어 .-> T & D & R0
+    M & SC -. 읽기 .-> AG
+```
+
+### 2.2 스레드 모델 (4채널 기준)
+
+| 스레드 | 수 | 역할 | 블로킹 지점 |
+|---|---|---|---|
+| FSYNC 트리거 | 1 | 주기 펄스 생성 | `sleepUntil(다음 펄스)` |
+| 카메라 | 4 | 펄스 대기 → 프레임 생성 → 전송 지연 → push | 트리거 CV, `sleepUntil(도착)` |
+| 동기화 | 1 | 프레임 그룹핑·판정, 리스너 호출 | `popFor(2 ms)` |
+| 채널 레코더 | 4 | x264 인코딩, 파일 기록 | 큐 pop |
+| x264 내부 | 가변 | 슬라이스 스레드 (`encoderThreads`) | — |
+| 센서 샘플러 / 레코더 | 1 / 1 | 폴링 / CSV 기록 | CV `wait_for` / 큐 pop |
+| 상태 보고 | 1 | 주기 HTTP POST | CV `wait_for` |
+| MQTT I/O | 1 | 수신·keep-alive·재접속 | `poll(200 ms)` |
+| main | 1 | 시작·종료·주기 로그 | `sleep_for(100 ms)` |
+
+모든 스레드는 소유 객체의 `start()`/`stop()`이 관리하고, 소멸자도 `stop()`을 부릅니다(RAII). 그래서 예외가 나서 스택이 풀려도 스레드가 남지 않습니다.
+
+## 3. 모듈 구조와 의존 방향
+
+```mermaid
+flowchart BT
+    core["core<br/>Clock · BoundedQueue · FrameBufferPool<br/>Histogram · Logger · MediaTypes"]
+    capture --> core
+    sync --> core
+    codec --> core
+    codec --> x264[(libx264)]
+    storage --> sync
+    storage --> core
+    sensor --> storage
+    control["control<br/>(전송 계층 무관)"] --> json[(nlohmann_json)]
+    net --> control
+    net --> core
+    net --> httplib[(cpp-httplib)]
+    app["app (조립 루트)"] --> capture & sync & codec & storage & sensor & control & net
+```
+
+- 모듈마다 정적 라이브러리를 하나씩 둡니다(`src/CMakeLists.txt`의 `gmsl_module`). 의존은 위쪽(추상)으로만 향하고 순환이 없습니다.
+- **구체 타입을 아는 곳은 `app/Application.cpp` 하나뿐**입니다. 나머지 모듈은 인터페이스(`ICameraSource`, `IVideoEncoder`, `ISegmentWriter`, `ISensor`, `IHttpClient`, `IRecordingControl`, `IStatusProvider`, `ISyncedSetListener`)에만 의존합니다.
+- `control`은 MQTT를 모릅니다. 명령이 HTTP나 CLI로 들어와도 같은 `CommandDispatcher`를 그대로 씁니다.
+- x264와 httplib 헤더는 각각 `X264Encoder.cpp`, `HttpClient.cpp`에만 포함됩니다(pimpl). 서드파티 교체가 그 파일 안에서 끝납니다.
+
+## 4. 클래스 다이어그램
+
+### 4.1 캡처 · 동기화 · 저장
+
+```mermaid
+classDiagram
+    direction LR
+    class IClock {
+        <<interface>>
+        +now() TimestampNs
+        +sleepUntil(t)
+    }
+    class SteadyClock
+    class ManualClock
+    IClock <|.. SteadyClock
+    IClock <|.. ManualClock
+
+    class ITriggerSource {
+        <<interface>>
+        +waitNext(lastSeen) optional~TriggerEvent~
+    }
+    class FsyncTriggerGenerator {
+        -history_ deque~TriggerEvent~ (8)
+        +start() +stop()
+        +setFrameRate(fps)
+    }
+    ITriggerSource <|.. FsyncTriggerGenerator
+
+    class ICameraSource {
+        <<interface>>
+        +start(IFrameSink&)
+        +stop()
+        +setFrameRate(fps)
+        +stats() CameraStats
+    }
+    class SimulatedGmslCamera {
+        -CameraSimConfig config_
+        -run()
+    }
+    ICameraSource <|.. SimulatedGmslCamera
+    SimulatedGmslCamera --> ITriggerSource
+    SimulatedGmslCamera --> FrameBufferPool
+    SimulatedGmslCamera --> IClock
+
+    class IFrameSink {
+        <<interface>>
+        +onFrame(VideoFrame)
+    }
+    class SyncStage {
+        -BoundedQueue~VideoFrame~ input_
+        -FrameSynchronizer synchronizer_
+        +addListener(ISyncedSetListener&)
+    }
+    IFrameSink <|.. SyncStage
+    SimulatedGmslCamera ..> IFrameSink : push
+    class FrameSynchronizer {
+        +push(VideoFrame) PushOutcome
+        +poll(now) vector~SyncedFrameSet~
+        +flush()
+    }
+    SyncStage *-- FrameSynchronizer
+
+    class ISyncedSetListener {
+        <<interface>>
+        +onSyncedSet(SyncedFrameSet)
+    }
+    class SyncMonitor
+    class SyncCsvLogger
+    class RecordingDispatcher {
+        +setRecording(bool)
+        +requestKeyframe()
+    }
+    ISyncedSetListener <|.. SyncMonitor
+    ISyncedSetListener <|.. SyncCsvLogger
+    ISyncedSetListener <|.. RecordingDispatcher
+    SyncStage o-- "*" ISyncedSetListener
+
+    class SegmentScheduler {
+        +assign(ts) Assignment
+        +setDuration(ns)
+        +reset()
+    }
+    RecordingDispatcher --> SegmentScheduler
+    RecordingDispatcher --> "N" ChannelRecorder
+
+    class ChannelRecorder {
+        -BoundedQueue~EncodeJob~ queue_
+        +submit(EncodeJob)
+        +setBitrateKbps() +setFrameRate()
+    }
+    class IVideoEncoder {
+        <<interface>>
+        +open(EncoderSettings)
+        +encode(frame, forceIdr) vector~EncodedPacket~
+        +flush()
+    }
+    class X264Encoder {
+        -unique_ptr~Impl~ impl_
+    }
+    IVideoEncoder <|.. X264Encoder
+    class ISegmentWriter {
+        <<interface>>
+        +open(SegmentInfo)
+        +write(packet, FrameRecord)
+        +close()
+    }
+    class H264SegmentFileWriter
+    ISegmentWriter <|.. H264SegmentFileWriter
+    H264SegmentFileWriter --> SegmentManifest
+    ChannelRecorder *-- IVideoEncoder
+    ChannelRecorder *-- ISegmentWriter
+```
+
+### 4.2 제어 · 네트워크 · 조립
+
+```mermaid
+classDiagram
+    direction LR
+    class IRecordingControl {
+        <<interface>>
+        +startRecording() +stopRecording()
+        +setFrameRate(fps) string
+        +setSegmentDuration(s) string
+        +setBitrate(kbps) string
+        +requestKeyframe() +requestStatusReport()
+    }
+    class RecordingController {
+        -Targets targets_
+        입력 범위 검증 (신뢰 경계)
+    }
+    IRecordingControl <|.. RecordingController
+
+    class ICommandHandler {
+        <<interface>>
+        +execute(params) CommandResult
+    }
+    class CommandDispatcher {
+        -map~string, ICommandHandler~ handlers_
+        +registerHandler(name, handler)
+        +dispatch(ControlCommand) CommandResult
+    }
+    CommandDispatcher o-- "*" ICommandHandler
+    class NumericSetter
+    class StartRecording
+    class ForceKeyframe
+    ICommandHandler <|.. NumericSetter
+    ICommandHandler <|.. StartRecording
+    ICommandHandler <|.. ForceKeyframe
+    NumericSetter --> IRecordingControl
+    StartRecording --> IRecordingControl
+
+    class MqttCodec {
+        <<pure functions>>
+        encodeConnect / decodePublish ...
+        PacketParser
+    }
+    class MqttClient {
+        +subscribe(topic) +publish(topic, payload)
+        +onMessage(handler)
+        재접속·keep-alive
+    }
+    MqttClient ..> MqttCodec
+    MqttClient --> TcpSocket
+    class MqttControlChannel {
+        cmd → dispatch → ack
+    }
+    MqttControlChannel --> MqttClient
+    MqttControlChannel --> CommandDispatcher
+
+    class IStatusProvider {
+        <<interface>>
+        +collectStatus() json
+    }
+    class StatusAggregator
+    IStatusProvider <|.. StatusAggregator
+    class IHttpClient {
+        <<interface>>
+        +postJson(path, body) HttpResponse
+    }
+    class HttpLibClient
+    IHttpClient <|.. HttpLibClient
+    class StatusReporter {
+        +start() +stop() +requestImmediateReport()
+        지수 백오프
+    }
+    StatusReporter --> IStatusProvider
+    StatusReporter --> IHttpClient
+
+    class Application {
+        조립 루트: 생성 · 시작 순서 · 종료 순서
+    }
+    Application *-- RecordingController
+    Application *-- CommandDispatcher
+    Application *-- MqttControlChannel
+    Application *-- StatusReporter
+    Application *-- StatusAggregator
+```
+
+## 5. 동기화 설계
+
+### 5.1 무엇을 "동기"로 정의했는가
+
+프레임마다 타임스탬프를 두 개 둡니다.
+
+| 필드 | 의미 | 용도 |
+|---|---|---|
+| `captureTsNs` | 센서가 노출을 시작한 시각 (SOF, serializer 기준) | **동기 판정 기준** |
+| `arrivalTsNs` | 호스트가 프레임을 받은 시각 | 지연 분석. 동기 판정에는 쓰지 않음 |
+
+과제의 "채널 간 타임스탬프 차이"는 **같은 순간을 찍었느냐**의 문제이므로 노출 시각으로 판정합니다. 도착 시각은 링크·ISP·스케줄링에 따라 채널마다 3~15 ms씩 다르게 흔들리므로, 이걸로 맞추면 2 ms는 원리적으로 불가능합니다. 시뮬레이터는 이 차이를 일부러 재현합니다.
+
+### 5.2 왜 소프트웨어가 아니라 FSYNC인가
+
+동기화는 두 층으로 나눠야 합니다.
+
+1. **노출 정렬 (하드웨어)**: 센서들이 실제로 같은 순간에 노출해야 합니다. 소프트웨어는 이미 찍힌 프레임의 시각을 바꿀 수 없습니다. 실제 GMSL 시스템에서는 deserializer(예: MAX96712)가 FSYNC 펄스를 만들어 GMSL 역방향 채널로 각 serializer(MAX9295)의 GPIO에 전달하고, 센서가 이 펄스로 노출을 시작합니다. `FsyncTriggerGenerator`가 이 역할을 시뮬레이션합니다.
+2. **프레임 묶기 (소프트웨어)**: 비동기로 도착한 프레임 중 같은 펄스에 속한 것끼리 정확히 묶고, 빠진 프레임을 처리하고, 결과를 측정·기록합니다. `FrameSynchronizer`가 담당합니다.
+
+free-run 모드(센서별 발진기, ±50 ppm, 무작위 전원 투입 위상)를 대조군으로 남겨 두었습니다. 같은 소프트웨어로도 free-run에서는 2 ms를 맞출 수 없음을 테스트(`SyncModeIntegration.FreeRunCannotMeetTheRequirement`)와 샘플(`samples/freerun_run`)로 보입니다. 소프트웨어로 "가장 가까운 프레임 고르기"를 해도 오차가 최대 반 주기(16.7 ms)까지 나고, 발진기 오차 때문에 위상이 계속 흘러갑니다.
+
+### 5.3 오차 예산 (시뮬레이션 모델)
+
+| 요인 | 모델 | 최대 기여 |
+|---|---|---|
+| 센서별 고정 트리거→노출 지연 | 채널당 U(0, 300 µs) 고정 | 300 µs |
+| 프레임별 노출 시작 지터 | N(0, 150 µs), ±4σ에서 절단 | 채널 간 최대 1200 µs |
+| **이론상 최악** | | **1500 µs < 2000 µs** |
+| 실측 (30초, 899 세트) | | 평균 322 · p99 694 · **최대 783 µs** |
+
+모델 안에서는 구조적으로 2 ms를 넘을 수 없습니다. 지터를 2배(σ=300 µs)로 키운 통합 테스트(`FsyncHasMarginUnderDoubleJitter`)로 여유가 있다는 것도 확인합니다.
+
+### 5.4 그룹핑 알고리즘 (`FrameSynchronizer`)
+
+스레드도 시계도 없는 **순수 알고리즘 클래스**입니다. 스레드는 `SyncStage`가 맡습니다. 이렇게 나눴기 때문에 알고리즘을 결정적으로 철저히 테스트할 수 있습니다.
+
+```
+상태: 채널별 대기 큐(캡처 시각 오름차순)
+poll(now):
+  반복:
+    e     = 모든 채널 큐 머리 중 가장 이른 capture_ts
+    limit = e + matchWindow                      (기본 10 ms)
+    cluster = 머리가 limit 이하인 채널들
+    cluster 밖 채널 c에 대해:
+       큐가 비어 있지 않음 → c의 다음 프레임은 더 늦은 순간 → 이 순간 c는 확실히 결측 (기다릴 필요 없음)
+       큐가 비어 있음      → 아직 도착 중일 수 있음
+    "도착 중일 수 있는" 채널이 있고 now - e < maxWait(100 ms) 이면 → 대기 (break)
+    아니면 cluster를 세트로 내보냄:
+       skew = max - min,  complete = (모든 채널 존재),  withinSpec = complete && skew ≤ 2 ms
+       watermark = limit
+push(frame):
+  frame.ts ≤ watermark          → RejectedLate      (이미 내보낸 순간; 결측으로 처리됨)
+  frame.ts ≤ 같은 채널 마지막 ts  → RejectedOutOfOrder
+```
+
+**파라미터를 고른 근거**
+
+- `matchWindow`(10 ms)와 `maxSkew`(2 ms)를 분리했습니다. 윈도를 2 ms로 잡으면 2.5 ms 어긋난 프레임이 다른 세트로 쪼개져 **위반이 측정조차 되지 않고 숨습니다**. 넉넉한 윈도로 묶은 다음 2 ms로 판정해야 위반이 `outOfSpecSets`에 드러납니다.
+- `matchWindow < 주기/2`를 설정 검증에서 강제합니다(30 fps면 < 16.7 ms). 그래야 한 윈도에 같은 채널 프레임이 두 장 들어올 수 없습니다.
+- `maxWait`(100 ms)는 최대 전송 지연(15 ms)보다 커야 합니다. 이것도 설정 검증에서 강제합니다. 이 값은 "결측 판정까지의 지연"과 "늦게 도착한 프레임을 살릴 확률" 사이의 트레이드오프입니다.
+- **결측을 빨리 판정**합니다. 빠진 채널 큐에 이미 다음 프레임이 있으면 기다리지 않고 바로 부분 세트를 내보냅니다. 그래서 링크 손실이 있어도 파이프라인 지연이 maxWait만큼 늘지 않습니다.
+
+**알고리즘 속성 테스트**: 프레임마다 무작위 지연(3~15 ms)을 붙여 도착 순서를 10가지로 섞고, `SyncStage`와 똑같이 도착 시각으로 `poll`을 불러도 결과 세트가 모두 같아야 합니다(`ResultIndependentOfArrivalInterleaving`).
+
+### 5.5 검증의 독립성
+
+수집기 내부 통계(`SyncMonitor`)와 별개로, `scripts/verify_sync.py`가 **출력 파일만으로** skew를 다시 계산하고, `sync_log.csv`와 각 채널 `.frames.csv`가 서로 맞는지 교차 확인합니다. 측정 코드에 버그가 있어도 검증까지 같이 속지 않게 하려는 것입니다.
+
+## 6. 시퀀스 다이어그램
+
+### 6.1 프레임 한 세트의 일생
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant T as FsyncTrigger
+    participant C0 as Camera ch0
+    participant C1 as Camera ch1
+    participant Q as Sync input queue
+    participant S as SyncStage/Synchronizer
+    participant D as RecordingDispatcher
+    participant SC as SegmentScheduler
+    participant R0 as ChannelRecorder ch0
+    participant W as H264SegmentFileWriter
+
+    T->>T: sleepUntil(t_k)
+    T-->>C0: pulse k (t_k) notify_all
+    T-->>C1: pulse k (t_k)
+    C0->>C0: capture = t_k + offset0 + jitter<br/>render (pooled buffer)
+    C1->>C1: capture = t_k + offset1 + jitter
+    Note over C0,C1: 전송 지연 3~15 ms (채널·프레임마다 다름)
+    C1->>Q: push(frame ch1)   ← 먼저 도착할 수도 있음
+    C0->>Q: push(frame ch0)
+    Q->>S: popFor(2ms)
+    S->>S: push → poll(now): cluster 완성?
+    S->>D: onSyncedSet(set k)  (Monitor, CsvLogger에도 전달)
+    D->>SC: assign(set.referenceTs)
+    SC-->>D: segment n (새 세그먼트 여부)
+    D->>R0: submit(EncodeJob{frame, set k, segment n})
+    R0->>R0: segment 바뀌면 encoder.open() → IDR
+    R0->>W: write(packet, {setId, captureTs})
+```
+
+### 6.2 MQTT 명령 처리 (`set_fps`)
+
+```mermaid
+sequenceDiagram
+    participant Op as 운영자
+    participant B as MQTT broker
+    participant M as MqttClient (I/O 스레드)
+    participant CH as MqttControlChannel
+    participant P as parseControlCommand
+    participant D as CommandDispatcher
+    participant H as NumericSetter("fps")
+    participant RC as RecordingController
+    participant T as FsyncTrigger
+    participant R as ChannelRecorder×N
+
+    Op->>B: PUBLISH gmsl/dev/cmd {"id":"r1","command":"set_fps","params":{"fps":25}} QoS1
+    B->>M: PUBLISH (packetId)
+    M->>B: PUBACK
+    M->>CH: onMessage
+    CH->>P: payload
+    P-->>CH: ControlCommand | 오류 문자열
+    CH->>D: dispatch(cmd)
+    D->>H: execute(params)
+    H->>RC: setFrameRate(25)
+    RC->>RC: 범위 검사 [20, 30]
+    RC->>T: setFrameRate(25)  → 다음 펄스부터 모든 채널 동시 적용
+    RC->>R: setFrameRate(25)  → 다음 세그먼트 인코더 레이트 제어
+    RC-->>H: "" (성공)
+    H-->>D: CommandResult{ok}
+    D-->>CH: result (handler 예외도 실패 결과로 변환)
+    CH->>M: publish gmsl/dev/cmd/ack {"id":"r1","ok":true,...}
+    M->>B: PUBLISH
+    B->>Op: ack
+```
+
+### 6.3 시작·종료 순서
+
+```mermaid
+sequenceDiagram
+    participant A as Application
+    participant R as ChannelRecorders
+    participant S as SyncStage
+    participant C as Cameras
+    participant T as Trigger
+    participant N as Sensors / Reporter / MQTT
+
+    Note over A: start(): 소비자 먼저
+    A->>R: start()
+    A->>S: start()
+    A->>C: start(syncStage)  (펄스 대기 상태로 진입)
+    A->>T: start()
+    A->>N: start()
+
+    Note over A: stop(): 생산자 먼저, 그다음 하류로 drain
+    A->>N: MQTT stop (종료 중 새 명령 차단)
+    A->>T: stop() → 대기 중인 카메라 해제
+    A->>C: stop() / join
+    A->>S: stop() → 큐 close → 남은 프레임 처리 → flush (부분 세트까지)
+    A->>R: stop() → 큐 drain → 마지막 세그먼트 close (.part → rename)
+    A->>N: 센서 stop, 최종 상태 보고 ("idle"), run_summary.json
+```
+
+종료 순서를 이렇게 정했기 때문에 **큐에 남은 프레임을 하나도 버리지 않습니다**. `BoundedQueue::close()`는 소비자를 깨우지만, 소비자는 남은 항목을 다 꺼낸 다음에야 `nullopt`를 받습니다.
+
+### 6.4 상태 보고와 백오프
+
+```mermaid
+sequenceDiagram
+    participant RP as StatusReporter
+    participant AG as StatusAggregator
+    participant H as HttpLibClient
+    participant SV as status-server
+
+    loop 매 interval (실패 시 interval × 2^n, 최대 60 s)
+        RP->>AG: collectStatus()
+        AG-->>RP: DeviceStatus JSON (fps·kbps는 직전 스냅샷과의 차분)
+        RP->>H: POST /api/v1/devices/{id}/status
+        alt 2xx
+            H-->>RP: 201 → 연속 실패 0으로 초기화
+        else 연결 실패 / 5xx
+            H-->>RP: 오류 → 연속 실패 첫 회만 WARN 로그, 지연 2배
+        end
+    end
+    Note over RP: report_status 명령 → CV notify로 즉시 보고
+```
+
+## 7. Producer–Consumer와 흐름 제어
+
+큐마다 넘침 정책을 **의도적으로 다르게** 정했습니다.
+
+| 큐 | 생산자 → 소비자 | 정책 | 이유 |
+|---|---|---|---|
+| 캡처 → 동기화 | 카메라 N → SyncStage 1 (MPSC) | **DropOldest** (64) | 센서는 멈출 수 없습니다. 하류가 밀리면 가장 오래된 프레임을 버리는 게 실시간 시스템에서 맞는 선택입니다. 버린 수는 `inputDropped`로 셉니다. |
+| 디스패처 → 레코더 | 동기화 1 → 채널 레코더 1 (SPSC×N) | **Block** (30) | 동기화 이후에는 손실이 없어야 합니다. 여기서 프레임을 버리면 채널마다 세그먼트 내용이 달라집니다. 실시간 손실은 한 곳(위 큐)에서만 생기게 해서 손실 통계가 정직해집니다. |
+| 센서 샘플 | 샘플러 → 레코더 | DropOldest (4096) | 디스크가 느려도 샘플러 타이밍이 흔들리지 않게 합니다. |
+
+- 블로킹 큐가 차면 동기화 스레드가 멈추고, 그 압력이 캡처 큐까지 전달되어 거기서 오래된 프레임이 버려집니다. 결과적으로 "어디서 얼마나 잃었는지"가 한 지표에 모입니다.
+- 메모리 상한은 `(64 + 30×N + 여유)` 프레임입니다. 2MP I420(3.1 MB) 기준 최악 약 600 MB이고, `FrameBufferPool`이 보관 개수 상한(`maxRetained`)을 둡니다.
+- `FrameBufferPool`이 없으면 4ch×30fps에서 초당 약 370 MB를 할당·해제합니다. 버퍼는 `shared_ptr`과 커스텀 deleter로 마지막 사용자가 놓는 순간 풀에 돌아가고, 풀이 먼저 사라지면 그냥 해제됩니다(`weak_ptr`). 프레임 복사는 포인터 복사뿐입니다.
+
+## 8. 인코딩과 파일 분할
+
+| 결정 | 이유 |
+|---|---|
+| 채널당 인코더 스레드 1개 | H.264 스트림은 본질적으로 순차 처리이고 채널끼리는 독립입니다. 병렬성은 채널 수와 x264 슬라이스 스레드로 얻습니다. |
+| `ultrafast` + `zerolatency`, ABR + VBV(1 s) | 2MP×4 실시간. 세그먼트 크기를 예측할 수 있습니다. 실측 평균 인코딩 8.9 ms/프레임(33 ms 예산). |
+| **CFR 입력 (`b_vfr_input = 0`)** | VFR로 두면 x264가 다음 프레임 pts를 보고 현재 프레임 길이를 정하려고 **1프레임 지연**이 생겼습니다. `zerolatency`의 의도와 맞지 않아 CFR로 바꾸고 pts만 캡처 시각으로 넘깁니다. 자세한 경위는 DEVLOG §3에 있습니다. |
+| **세그먼트마다 인코더 재생성** | 모든 세그먼트가 SPS/PPS + IDR로 시작해서 단독으로 디코딩됩니다. 비트레이트·fps 변경도 같은 경계에서 자연스럽게 적용됩니다. 재생성 비용은 세그먼트당 수 ms입니다. |
+| `b_repeat_headers = 1` | 세그먼트 중간 IDR(1초 간격)에도 SPS/PPS가 들어가 아무 IDR에서나 재생을 시작할 수 있습니다. |
+| **분할 결정은 세트 단위로 한 곳에서** | `SegmentScheduler`를 동기화 스레드에서 세트마다 한 번 부르고, 결과(세그먼트 번호)를 모든 채널 작업에 찍습니다. 채널마다 따로 시간을 재면 경계가 프레임 단위로 어긋납니다. `verify_sync.py`가 "0 sets split across segment boundaries"로 확인합니다. |
+| 세그먼트 번호는 재시작해도 증가만 함 | 녹화를 중지했다가 다시 시작해도 기존 파일을 덮어쓰지 않습니다. |
+| `.part`로 쓰고 닫을 때 rename | 기록 중인 파일을 완성된 세그먼트로 오인하지 않습니다(업로더 등 외부 소비자 보호). |
+| `segments.csv` 매니페스트는 줄마다 flush | 프로세스가 죽어도 이미 닫힌 세그먼트 목록은 남습니다. |
+| raw `.h264` + `.frames.csv` | 컨테이너 의존(libavformat)을 피하면서 프레임 단위로 정확한 타임스탬프를 보존합니다. |
+
+## 9. 네트워크: HTTP·MQTT·OpenAPI
+
+### 9.1 역할 분리
+- **HTTP POST(장치 → 서버)**: 주기적인 상태 보고. 상태는 멱등이고 마지막 값이 중요한 데이터입니다.
+- **MQTT(서버 → 장치)**: 제어. 장치는 바깥으로 연결만 맺으므로 NAT나 방화벽 뒤에서도 동작하고, 장치에 서버 포트를 열 필요가 없습니다. `online` 토픽(retained + Last Will)으로 연결 상태를 브로커가 대신 알려 줍니다.
+
+### 9.2 OpenAPI: spec-first
+`server/openapi.yaml`이 계약입니다. 이 하나의 명세로
+- Python 서버(`status_server.py`)를 구현했고,
+- Swagger UI로 문서와 시험 호출을 제공하며,
+- Prism 목 서버(`docker compose --profile mock`)를 띄워 우리 서버 없이도 계약을 확인할 수 있고,
+- C++ `StatusAggregator`가 이 스키마대로 문서를 만듭니다. C++ 통합 테스트와 Python 계약 테스트가 양쪽에서 필수 필드를 검사합니다.
+
+서버는 표준 라이브러리만으로 작성했습니다. pip 설치가 없어 개발 PC, CI, `python:3.12-slim` 이미지에서 똑같이 동작합니다. 장치별 링 버퍼(최근 1000건) + JSONL 파일 기록. 요청 본문 크기 상한, 경로·본문 deviceId 일치 검사(409)를 넣었습니다.
+
+### 9.3 MQTT 클라이언트를 직접 구현한 이유
+- 필요한 기능(CONNECT/Will, SUBSCRIBE, PUBLISH QoS 0/1, PUBACK, PING, 재접속)이 작고 명세가 명확합니다.
+- 서드파티 의존(paho-mqtt-c/cpp)과 빌드 복잡도가 줄어듭니다.
+- **코덱(순수 함수)과 전송(소켓 + 스레드)을 분리**해서 코덱은 명세 표의 바이트와 1:1로 대조하는 단위 테스트로, 전송은 실제 TCP를 쓰는 가짜 브로커로 테스트합니다.
+- 트레이드오프: TLS, QoS 2, 세션 지속, 오프라인 큐는 구현하지 않았습니다. 운영 환경에서 TLS가 필요하면 `mqtt::Client`를 감싼 인터페이스 뒤에서 paho로 바꾸는 게 맞습니다. 이 교체는 `MqttControlChannel`과 `Application` 두 곳에만 영향이 갑니다.
+- 송신이 QoS 0인 이유: ACK와 online은 요청 ID로 짝을 맞추거나 retained로 최신 상태만 의미가 있는 메시지라, 재전송 관리(QoS 1 송신 큐)의 복잡도를 감수할 이득이 작습니다. 수신 명령은 QoS 1로 구독해 브로커에서 장치까지의 전달을 보장합니다.
+
+## 10. SOLID 적용
+
+| 원칙 | 적용 사례 |
+|---|---|
+| **S** 단일 책임 | `FrameSynchronizer`(그룹핑 규칙) / `SyncStage`(스레드·큐) / `SyncMonitor`(통계) / `SyncCsvLogger`(기록)을 분리. `MqttCodec`(바이트) / `mqtt::Client`(연결 수명) / `MqttControlChannel`(토픽↔명령). `ChannelRecorder`(순서·수명) / `IVideoEncoder`(압축) / `ISegmentWriter`(영속화). |
+| **O** 개방-폐쇄 | 새 명령 = `ICommandHandler` 하나를 등록하면 끝(switch 수정 없음). 새 동기화 소비자 = `ISyncedSetListener` 구현 후 `addListener`. 새 센서 = `ISensor` 구현 후 `addSensor`. |
+| **L** 리스코프 치환 | 테스트에서 `FakeEncoder`, `FakeWriter`, `FakeHttp`, `ManualClock`을 실제 구현 자리에 그대로 넣습니다. 인터페이스 계약(예: `flush()` 후 `isOpen() == false`)을 실제 구현 테스트로 함께 확인합니다. |
+| **I** 인터페이스 분리 | 명령 핸들러는 `Application` 전체가 아니라 `IRecordingControl`(녹화 제어 8개 메서드)에만 의존합니다. `IStatusProvider`는 메서드 하나. `IFrameSink`는 `onFrame` 하나. |
+| **D** 의존성 역전 | 상위 정책(동기화·녹화·보고)이 `IClock`, `IVideoEncoder`, `ISegmentWriter`, `IHttpClient` 같은 추상에 의존합니다. 구체 타입을 고르는 곳은 조립 루트(`Application::build`) 하나입니다. 실제 V4L2 카메라나 하드웨어 인코더(NVENC)로 바꿀 때 이 함수만 수정합니다. |
+
+SOLID를 목표로 삼지는 않았습니다. 인터페이스는 **테스트 대역이 필요하거나 실제 하드웨어와 교체될 지점에만** 두었습니다. 예를 들어 `SegmentScheduler`, `FrameSynchronizer`, `Histogram`은 대체 구현이 필요 없는 값 객체·알고리즘이라 인터페이스 없이 구체 클래스로 둡니다.
+
+## 11. 오류 처리와 장애 격리
+
+| 상황 | 동작 |
+|---|---|
+| 설정 값 오류 | 시작 전에 `AppConfig::validate()`가 정확한 메시지로 거부합니다(예: matchWindow ≥ 주기/2, 지연 ≥ 주기, deviceId에 MQTT 와일드카드). 종료 코드 2. |
+| 원격 명령 값 오류 | `RecordingController`가 범위를 검사해 상태를 바꾸지 않고 사유를 반환하고, 오류 ACK를 보냅니다. 핸들러 예외는 `CommandDispatcher`가 실패 결과로 바꿉니다. |
+| 잘못된 MQTT 바이트 | `ProtocolError` → 세션을 끊고 백오프 후 재접속. |
+| 브로커 / 상태 서버 다운 | 재접속·백오프. 캡처 파이프라인에는 영향 없음(통합 테스트로 확인). |
+| 링크 손실 / 늦은 프레임 | 부분 세트, `missingFramesPerChannel`, `lateFrames`로 집계. 나머지 채널은 계속 기록합니다. |
+| 인코딩 / 디스크 오류 | 해당 채널만 오류 카운트 + 로그. 세그먼트 상태를 초기화하고 다음 프레임에서 새 세그먼트를 엽니다. 다른 채널은 영향 없음. |
+| SIGINT / SIGTERM | 시그널 핸들러는 atomic 플래그만 설정(async-signal-safe). 정상 종료 경로로 drain합니다. |
+
+## 12. 테스트 전략
+
+| 층 | 무엇을 | 어떻게 |
+|---|---|---|
+| 순수 로직 | 동기화 알고리즘, 세그먼트 결정, MQTT 코덱, 명령 파싱, 히스토그램 | 스레드·시계 없이 결정적으로 테스트. 경계값(명세 표), 속성 테스트(도착 순서 무관성) |
+| 동시성 구성 요소 | BoundedQueue(MPSC 무손실, 블록·close 의미), 버퍼 풀, 샘플러, 리포터 | 실제 스레드. 타이밍 의존 단언은 넉넉한 범위로 |
+| 어댑터 | x264(SPS/PPS/IDR, keyint, 강제 IDR), 파일 라이터(.part rename), HTTP 클라이언트 | 실제 라이브러리 사용 |
+| 통합 | 전체 파이프라인, FSYNC/free-run, HTTP, MQTT(재접속 포함), 실행 중 원격 제어 | 실제 스레드·TCP. 외부 프로세스 없이 `ctest`만으로 실행 |
+| 시스템 | 2MP×4×30fps 30초 | `run_demo.sh` + `verify_sync.py` + `inspect_h264.py` |
+| 메모리·동시성 결함 | 전체 스위트 | ASan+UBSan, TSan 빌드 (`run_tests.sh --sanitize`) |
+
+## 13. 실제 하드웨어로 옮길 때
+
+| 시뮬레이션 | 실제 구현 | 영향 범위 |
+|---|---|---|
+| `SimulatedGmslCamera` | `V4l2GmslCamera : ICameraSource` (mmap/DMABUF, `VIDIOC_DQBUF`, `v4l2_buffer.timestamp`는 CLOCK_MONOTONIC) | 새 클래스 + `Application::build` |
+| `FsyncTriggerGenerator` | deserializer FSYNC 레지스터 설정(I2C). 펄스는 하드웨어가 생성하므로 `ITriggerSource`가 필요 없습니다 | 카메라 생성부 |
+| 트리거 history 8 | V4L2 버퍼 큐 깊이(`VIDIOC_REQBUFS`) | — |
+| `SteadyClock` | 그대로 (V4L2와 같은 CLOCK_MONOTONIC) | 없음 |
+| `X264Encoder` | Jetson이면 NVENC (`IVideoEncoder` 구현) | 새 클래스 |
+| `Simulated*Sensor` | I2C/SPI 드라이버 (`ISensor` 구현) | 새 클래스 |
+
+실제 하드웨어에서 skew를 키우는 요인과 확인할 점:
+- 롤링 셔터 센서는 행마다 노출 시각이 다르므로 "노출 시작"의 정의를 센서·드라이버와 맞춰야 합니다.
+- 드라이버가 타임스탬프를 SOF가 아니라 EOF 인터럽트에서 찍으면, 링크·CSI 지연의 채널 간 차이가 그대로 skew에 들어갑니다.
+- 센서 노출 시간(AE)이 채널마다 다르면 노출 중앙 시각이 어긋납니다. 노출 중앙으로 보정할지 결정해야 합니다.
+- 소프트웨어 측(그룹핑·측정·검증)은 그대로 재사용됩니다. 시뮬레이션은 **이 소프트웨어가 옳다는 것**을 증명하고, 실제 skew 값은 하드웨어 측정으로 다시 확인해야 합니다.
+
+## 14. 한계와 개선 방향
+
+- **MP4/MKV 컨테이너**: 현재는 raw Annex-B입니다. 재생 호환성이 필요하면 `ISegmentWriter` 구현으로 MP4 muxer(libavformat 또는 minimp4)를 추가하면 됩니다.
+- **MQTT TLS·인증서**: 개발용 익명 브로커만 구성했습니다.
+- **디스크 용량 관리**: 오래된 세그먼트 삭제나 업로드 후 정리 정책이 없습니다.
+- **스레드 우선순위**: 실제 장치에서는 캡처·동기화 스레드에 `SCHED_FIFO`와 CPU 고정이 필요할 수 있습니다(권한 필요). 시뮬레이션에서는 트리거 history로 스케줄링 지연을 흡수합니다(DEVLOG §2).
+- **시계 동기화**: 여러 장치에 걸친 동기화(PTP/gPTP)는 범위 밖입니다. 단일 장치 안에서 채널 간 동기만 다룹니다.

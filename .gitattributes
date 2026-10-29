@@ -1,0 +1,4 @@
+# Linux project: keep LF everywhere, even when cloned on Windows
+# (CRLF breaks bash scripts and Python shebangs inside WSL/Docker).
+* text=auto eol=lf
+*.h264 binary

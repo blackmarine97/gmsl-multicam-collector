@@ -1,0 +1,98 @@
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <string>
+
+#include <nlohmann/json.hpp>
+
+#include "capture/SimulatedGmslCamera.hpp"
+#include "sync/FrameSynchronizer.hpp"
+
+namespace gmsl {
+
+struct VideoConfig {
+    int channels{4};
+    int width{1920};
+    int height{1080};
+    double fps{30.0};
+    double minFps{20.0};
+    double maxFps{30.0};
+    SyncMode syncMode{SyncMode::Fsync};
+    double segmentSeconds{10.0};
+    int bitrateKbps{4000};
+    std::string preset{"ultrafast"};
+    std::string tune{"zerolatency"};
+    std::string profile{"high"};
+    double keyintSeconds{1.0};
+    int encoderThreads{0};
+    std::size_t captureQueue{64};
+    std::size_t encoderQueue{30};
+};
+
+struct SimulationConfig {
+    double jitterStdUs{150.0};
+    double maxSensorOffsetUs{300.0};
+    double latencyMinMs{3.0};
+    double latencyMaxMs{15.0};
+    double dropProbability{0.0005};
+    double freeRunPpm{50.0};
+    std::uint64_t seed{42};
+};
+
+struct SyncSettings {
+    double maxSkewMs{2.0};
+    double matchWindowMs{10.0};
+    double maxWaitMs{100.0};
+};
+
+struct SensorConfig {
+    bool enabled{true};
+    double temperatureHz{1.0};
+    double humidityHz{1.0};
+    double accelerometerHz{100.0};
+};
+
+struct StatusConfig {
+    bool enabled{true};
+    std::string baseUrl{"http://localhost:8080"};
+    double intervalSec{5.0};
+    int timeoutMs{2000};
+};
+
+struct MqttConfig {
+    bool enabled{true};
+    std::string host{"localhost"};
+    int port{1883};
+    int keepAliveSec{30};
+    std::string username;
+    std::string password;
+};
+
+/// Whole application configuration. Every field has a default, so a config
+/// file only needs to contain what differs (see config/default.json).
+struct AppConfig {
+    std::string deviceId{"gmsl-sim-01"};
+    std::string outputDir{"output"};
+    double durationSec{0.0};  // 0 = run until SIGINT/SIGTERM
+    std::string logLevel{"info"};
+    VideoConfig video;
+    SimulationConfig simulation;
+    SyncSettings sync;
+    SensorConfig sensors;
+    StatusConfig status;
+    MqttConfig mqtt;
+
+    static AppConfig fromJson(const nlohmann::json& j);
+    static AppConfig loadFile(const std::filesystem::path& path);
+    nlohmann::json toJson() const;
+
+    /// Throws std::invalid_argument with a precise message on any bad value.
+    void validate() const;
+    SyncConfig syncConfig() const;
+};
+
+const char* toString(SyncMode mode);
+SyncMode parseSyncMode(const std::string& text);
+
+}  // namespace gmsl

@@ -1,0 +1,27 @@
+Sync verification: /home/bae/demo
+  channels: [0, 1, 2, 3]   sets: 901   complete: 899   partial: 2
+  skew (complete sets): mean 321.7 us  p50 304.7  p95 582.9  p99 693.8  max 783.2 us
+  skew histogram:
+        0-250  us    321  ###########################
+      250-500  us    467  ########################################
+      500-750  us    108  #########
+      750-1000 us      3  
+     1000-1250 us      0  
+     1250-1500 us      0  
+     1500-1750 us      0  
+     1750-2000 us      0  
+      >=2000us       0  
+  ch0: period median 33.339 ms (30.0 fps), jitter sd 0.224 ms
+  ch1: period median 33.345 ms (29.99 fps), jitter sd 0.201 ms
+  ch2: period median 33.335 ms (30.0 fps), jitter sd 0.212 ms
+  ch3: period median 33.336 ms (30.0 fps), jitter sd 0.224 ms
+
+  [PASS] complete sets within 2.0 ms: 899/899 in spec, max 783.2 us
+  [PASS] complete-set ratio >= 95%: 899/901 = 99.78% (partial sets = frames lost on a link)
+  [PASS] logged skew == recomputed skew: 0 mismatches
+  [PASS] frame files agree with sync log: 3602 frames cross-checked, 0 mismatches
+  [PASS] segments aligned across channels: 3 segments x 4 ch, 0 sets split across segment boundaries
+  [PASS] every segment starts with a keyframe: 0 bad: []
+  [PASS] per-channel frame rate in 20..30 fps: ch0=30.0, ch1=29.99, ch2=30.0, ch3=30.0
+
+RESULT: PASS

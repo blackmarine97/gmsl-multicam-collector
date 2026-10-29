@@ -1,0 +1,59 @@
+#include "app/RecordingController.hpp"
+
+#include <cmath>
+#include <sstream>
+
+#include "core/Logger.hpp"
+
+namespace gmsl {
+
+RecordingController::RecordingController(Targets targets, double initialFps, double minFps, double maxFps)
+    : targets_(std::move(targets)), minFps_(minFps), maxFps_(maxFps), fps_(initialFps) {}
+
+void RecordingController::startRecording() { targets_.dispatcher->setRecording(true); }
+
+void RecordingController::stopRecording() { targets_.dispatcher->setRecording(false); }
+
+bool RecordingController::isRecording() const { return targets_.dispatcher->isRecording(); }
+
+std::string RecordingController::setFrameRate(double fps) {
+    if (!std::isfinite(fps) || fps < minFps_ || fps > maxFps_) {
+        std::ostringstream os;
+        os << "fps must be within [" << minFps_ << ", " << maxFps_ << "]";
+        return os.str();
+    }
+    if (targets_.trigger) {
+        targets_.trigger->setFrameRate(fps);  // all sensors follow the shared pulse
+    } else {
+        for (auto* cam : targets_.cameras) cam->setFrameRate(fps);
+    }
+    for (auto* r : targets_.recorders) r->setFrameRate(fps);
+    fps_.store(fps);
+    LOG_INFO("control", "frame rate set to " << fps);
+    return {};
+}
+
+std::string RecordingController::setSegmentDuration(double seconds) {
+    if (!std::isfinite(seconds) || seconds < 1.0 || seconds > 3600.0) return "seconds must be within [1, 3600]";
+    const TimestampNs ns = static_cast<TimestampNs>(seconds * static_cast<double>(kNsPerSec));
+    targets_.scheduler->setDuration(ns);
+    if (targets_.sensorRecorder) targets_.sensorRecorder->setSegmentDuration(ns);
+    LOG_INFO("control", "segment duration set to " << seconds << " s");
+    return {};
+}
+
+std::string RecordingController::setBitrate(int kbps) {
+    if (kbps < 100 || kbps > 50'000) return "kbps must be within [100, 50000]";
+    for (auto* r : targets_.recorders) r->setBitrateKbps(kbps);
+    bitrate_.store(kbps);
+    LOG_INFO("control", "bitrate set to " << kbps << " kbps (from next segment)");
+    return {};
+}
+
+void RecordingController::requestKeyframe() { targets_.dispatcher->requestKeyframe(); }
+
+void RecordingController::requestStatusReport() {
+    if (targets_.statusReportRequest) targets_.statusReportRequest();
+}
+
+}  // namespace gmsl

@@ -1,0 +1,37 @@
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <mutex>
+#include <string>
+
+#include "core/Clock.hpp"
+
+namespace gmsl {
+
+struct SegmentEntry {
+    int channel{0};
+    std::uint64_t index{0};
+    std::string file;  // relative to output root
+    std::uint64_t frames{0};
+    std::uint64_t bytes{0};
+    TimestampNs firstCaptureTsNs{0};
+    TimestampNs lastCaptureTsNs{0};
+    std::uint64_t firstSetId{0};
+    std::uint64_t lastSetId{0};
+    bool startsWithKeyframe{false};
+};
+
+/// segments.csv: one row per closed segment, shared by all channel writers.
+class SegmentManifest {
+public:
+    explicit SegmentManifest(const std::filesystem::path& file);
+    void append(const SegmentEntry& entry);
+
+private:
+    std::mutex mutex_;
+    std::ofstream out_;
+};
+
+}  // namespace gmsl

@@ -1,0 +1,7 @@
+build*
+output*
+status-data
+samples
+docs
+.git
+**/__pycache__

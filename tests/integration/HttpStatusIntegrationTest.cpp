@@ -1,0 +1,112 @@
+#include <gtest/gtest.h>
+
+#include <filesystem>
+#include <mutex>
+#include <thread>
+
+#include <httplib.h>
+
+#include "app/Application.hpp"
+#include "net/HttpClient.hpp"
+
+using namespace gmsl;
+using namespace std::chrono_literals;
+
+namespace {
+/// In-process stand-in for server/status_server.py implementing the same route.
+class StatusServer {
+public:
+    StatusServer() {
+        server_.Post(R"(/api/v1/devices/([^/]+)/status)", [this](const httplib::Request& req, httplib::Response& res) {
+            std::lock_guard lock(mutex_);
+            deviceIds_.push_back(req.matches[1]);
+            bodies_.push_back(nlohmann::json::parse(req.body));
+            res.status = 201;
+            res.set_content(R"({"accepted":true})", "application/json");
+        });
+        port_ = server_.bind_to_any_port("127.0.0.1");
+        thread_ = std::thread([this] { server_.listen_after_bind(); });
+        server_.wait_until_ready();
+    }
+    ~StatusServer() {
+        server_.stop();
+        thread_.join();
+    }
+    int port() const { return port_; }
+    std::vector<nlohmann::json> bodies() {
+        std::lock_guard lock(mutex_);
+        return bodies_;
+    }
+    std::vector<std::string> deviceIds() {
+        std::lock_guard lock(mutex_);
+        return deviceIds_;
+    }
+
+private:
+    httplib::Server server_;
+    int port_{0};
+    std::thread thread_;
+    std::mutex mutex_;
+    std::vector<nlohmann::json> bodies_;
+    std::vector<std::string> deviceIds_;
+};
+
+AppConfig config(const std::string& name, const std::string& url) {
+    AppConfig c;
+    c.deviceId = "it-device";
+    c.outputDir = (std::filesystem::temp_directory_path() / name).string();
+    std::filesystem::remove_all(c.outputDir);
+    c.video.width = 320;
+    c.video.height = 240;
+    c.video.encoderThreads = 1;
+    c.mqtt.enabled = false;
+    c.status.baseUrl = url;
+    c.status.intervalSec = 0.3;
+    c.status.timeoutMs = 300;
+    return c;
+}
+}  // namespace
+
+TEST(HttpStatusIntegration, HttpLibClientPostsJson) {
+    StatusServer server;
+    HttpLibClient client("http://127.0.0.1:" + std::to_string(server.port()), 1s);
+    const auto r = client.postJson("/api/v1/devices/x/status", R"({"deviceId":"x"})");
+    EXPECT_EQ(r.status, 201);
+    ASSERT_EQ(server.bodies().size(), 1u);
+    EXPECT_EQ(server.bodies()[0]["deviceId"], "x");
+}
+
+TEST(HttpStatusIntegration, ApplicationReportsStatusMatchingSchema) {
+    StatusServer server;
+    {
+        Application app(config("gmsl_http_it", "http://127.0.0.1:" + std::to_string(server.port())));
+        app.start();
+        std::this_thread::sleep_for(1300ms);
+        app.stop();
+    }
+    const auto bodies = server.bodies();
+    ASSERT_GE(bodies.size(), 3u) << "periodic reports + final report";
+    for (const auto& id : server.deviceIds()) EXPECT_EQ(id, "it-device");
+
+    // Required fields of DeviceStatus in server/openapi.yaml.
+    const auto& s = bodies[bodies.size() - 2];  // last periodic (final one reports "idle")
+    for (const char* key : {"deviceId", "timestamp", "uptimeSec", "state", "video", "sync", "sensors", "control"})
+        EXPECT_TRUE(s.contains(key)) << key;
+    EXPECT_EQ(s["state"], "recording");
+    EXPECT_EQ(s["video"]["channels"].size(), 4u);
+    EXPECT_GT(s["video"]["channels"][0]["fps"].get<double>(), 20.0);
+    EXPECT_LE(s["sync"]["maxSkewUs"].get<int>(), 2000);
+    EXPECT_EQ(s["sensors"].size(), 3u);
+    EXPECT_EQ(bodies.back()["state"], "idle");
+}
+
+TEST(HttpStatusIntegration, UnreachableServerDoesNotDisturbCapture) {
+    // Port 9 (discard) on loopback: nothing listens -> connection refused.
+    Application app(config("gmsl_http_down_it", "http://127.0.0.1:9"));
+    app.start();
+    std::this_thread::sleep_for(1000ms);
+    app.stop();
+    const auto r = app.syncReport();
+    EXPECT_GE(r.completeSets, 20u);
+    EXPECT_EQ(r.outOfSpecSets, 0u);
+}

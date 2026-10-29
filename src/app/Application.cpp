@@ -1,0 +1,244 @@
+#include "app/Application.hpp"
+
+#include <chrono>
+#include <cmath>
+#include <fstream>
+#include <random>
+#include <thread>
+
+#include "codec/X264Encoder.hpp"
+#include "control/RecordingCommands.hpp"
+#include "core/Logger.hpp"
+#include "sensor/SimulatedSensors.hpp"
+#include "storage/H264SegmentFileWriter.hpp"
+
+namespace gmsl {
+
+Application::Application(AppConfig config) : config_(std::move(config)) {
+    config_.validate();
+    build();
+}
+
+Application::~Application() {
+    try {
+        stop();
+    } catch (const std::exception& e) {
+        LOG_ERROR("app", "shutdown error: " << e.what());
+    }
+}
+
+void Application::build() {
+    const auto& v = config_.video;
+    const auto& sim = config_.simulation;
+    const std::filesystem::path out = config_.outputDir;
+    std::filesystem::create_directories(out);
+    const auto channels = static_cast<std::size_t>(v.channels);
+
+    // --- capture -----------------------------------------------------------
+    const std::size_t frameBytes = VideoFrame::i420Size(v.width, v.height);
+    pool_ = FrameBufferPool::create(frameBytes, channels * 4, channels * (v.encoderQueue + 8) + v.captureQueue);
+    if (v.syncMode == SyncMode::Fsync) trigger_ = std::make_unique<FsyncTriggerGenerator>(clock_, v.fps);
+
+    std::mt19937_64 rng(sim.seed);
+    std::uniform_real_distribution<double> offsetUs(0.0, sim.maxSensorOffsetUs);
+    std::uniform_real_distribution<double> ppm(-sim.freeRunPpm, sim.freeRunPpm);
+    for (int ch = 0; ch < v.channels; ++ch) {
+        CameraSimConfig c;
+        c.channel = ch;
+        c.width = v.width;
+        c.height = v.height;
+        c.fps = v.fps;
+        c.mode = v.syncMode;
+        c.sensorOffsetNs = usToNs(offsetUs(rng));
+        c.jitterStdNs = usToNs(sim.jitterStdUs);
+        c.latencyMinNs = msToNs(sim.latencyMinMs);
+        c.latencyMaxNs = msToNs(sim.latencyMaxMs);
+        c.dropProbability = sim.dropProbability;
+        c.freeRunPpm = ppm(rng);
+        c.seed = sim.seed * 1000 + static_cast<std::uint64_t>(ch);
+        cameras_.push_back(std::make_unique<SimulatedGmslCamera>(c, clock_, trigger_.get(), pool_));
+    }
+
+    // --- encode + storage ----------------------------------------------------
+    scheduler_ = std::make_unique<SegmentScheduler>(static_cast<TimestampNs>(v.segmentSeconds * 1e9));
+    manifest_ = std::make_shared<SegmentManifest>(out / "segments.csv");
+    EncoderSettings enc;
+    enc.width = v.width;
+    enc.height = v.height;
+    enc.fps = v.fps;
+    enc.bitrateKbps = v.bitrateKbps;
+    enc.keyintFrames = std::max(1, static_cast<int>(std::lround(v.keyintSeconds * v.fps)));
+    enc.preset = v.preset;
+    enc.tune = v.tune;
+    enc.profile = v.profile;
+    enc.threads = v.encoderThreads;
+    X264EncoderFactory encoderFactory;
+    std::vector<ChannelRecorder*> recorderPtrs;
+    for (int ch = 0; ch < v.channels; ++ch) {
+        recorders_.push_back(std::make_unique<ChannelRecorder>(
+            ch, encoderFactory.create(), enc, std::make_unique<H264SegmentFileWriter>(out, manifest_), v.encoderQueue));
+        recorderPtrs.push_back(recorders_.back().get());
+    }
+    dispatcher_ = std::make_unique<RecordingDispatcher>(recorderPtrs, *scheduler_);
+
+    // --- sync ----------------------------------------------------------------
+    syncStage_ = std::make_unique<SyncStage>(config_.syncConfig(), clock_, v.captureQueue);
+    syncMonitor_ = std::make_unique<SyncMonitor>(v.channels, msToNs(config_.sync.maxSkewMs));
+    syncLogger_ = std::make_unique<SyncCsvLogger>(out / "sync_log.csv", v.channels);
+    syncStage_->addListener(*syncMonitor_);
+    syncStage_->addListener(*syncLogger_);
+    syncStage_->addListener(*dispatcher_);
+
+    // --- sensors -------------------------------------------------------------
+    sensorCache_ = std::make_unique<SensorSnapshotCache>();
+    if (config_.sensors.enabled) {
+        sensorSampler_ = std::make_unique<SensorSampler>(clock_);
+        sensorSampler_->addSensor(
+            std::make_unique<SimulatedTemperatureSensor>("temp0", config_.sensors.temperatureHz, sim.seed + 101));
+        sensorSampler_->addSensor(
+            std::make_unique<SimulatedHumiditySensor>("humidity0", config_.sensors.humidityHz, sim.seed + 102));
+        sensorSampler_->addSensor(
+            std::make_unique<SimulatedAccelerometer>("imu0", config_.sensors.accelerometerHz, sim.seed + 103));
+        sensorRecorder_ = std::make_unique<SensorRecorder>(out, scheduler_->duration(), 4096);
+        sensorSampler_->addSink(*sensorRecorder_);
+        sensorSampler_->addSink(*sensorCache_);
+    }
+
+    // --- control -------------------------------------------------------------
+    std::vector<ICameraSource*> cameraPtrs;
+    for (auto& c : cameras_) cameraPtrs.push_back(c.get());
+    RecordingController::Targets targets;
+    targets.trigger = trigger_.get();
+    targets.cameras = cameraPtrs;
+    targets.recorders = recorderPtrs;
+    targets.dispatcher = dispatcher_.get();
+    targets.scheduler = scheduler_.get();
+    targets.sensorRecorder = sensorRecorder_.get();
+    controller_ = std::make_unique<RecordingController>(targets, v.fps, v.minFps, v.maxFps);
+    commands_ = std::make_unique<CommandDispatcher>();
+    registerRecordingCommands(*commands_, *controller_);
+
+    if (config_.mqtt.enabled) {
+        mqtt::ClientConfig mc;
+        mc.host = config_.mqtt.host;
+        mc.port = static_cast<std::uint16_t>(config_.mqtt.port);
+        mc.connect.clientId = config_.deviceId;
+        mc.connect.keepAliveSec = static_cast<std::uint16_t>(config_.mqtt.keepAliveSec);
+        mc.connect.will = mqtt::Will{MqttControlChannel::onlineTopic(config_.deviceId), "false", 0, true};
+        if (!config_.mqtt.username.empty()) mc.connect.username = config_.mqtt.username;
+        if (!config_.mqtt.password.empty()) mc.connect.password = config_.mqtt.password;
+        mqttClient_ = std::make_unique<mqtt::Client>(mc);
+        controlChannel_ = std::make_unique<MqttControlChannel>(*mqttClient_, *commands_, config_.deviceId);
+        controlChannel_->attach();
+    }
+
+    // --- status --------------------------------------------------------------
+    StatusAggregator::Sources src;
+    src.deviceId = config_.deviceId;
+    src.clock = &clock_;
+    src.syncMode = toString(v.syncMode);
+    src.resolution = std::to_string(v.width) + "x" + std::to_string(v.height);
+    src.cameras = cameraPtrs;
+    src.recorders = recorderPtrs;
+    src.syncStage = syncStage_.get();
+    src.syncMonitor = syncMonitor_.get();
+    src.scheduler = scheduler_.get();
+    src.controller = controller_.get();
+    src.sensors = sensorCache_.get();
+    src.mqttClient = mqttClient_.get();
+    src.controlChannel = controlChannel_.get();
+    aggregator_ = std::make_unique<StatusAggregator>(src);
+
+    if (config_.status.enabled) {
+        httpClient_ = std::make_unique<HttpLibClient>(config_.status.baseUrl,
+                                                      std::chrono::milliseconds(config_.status.timeoutMs));
+        reporter_ = std::make_unique<StatusReporter>(
+            *aggregator_, *httpClient_, "/api/v1/devices/" + config_.deviceId + "/status",
+            std::chrono::milliseconds(static_cast<long long>(config_.status.intervalSec * 1000)));
+        controller_->setStatusReportRequest([this] { reporter_->requestImmediateReport(); });
+    }
+}
+
+void Application::start() {
+    if (started_) return;
+    started_ = true;
+    {
+        std::ofstream cfg(std::filesystem::path(config_.outputDir) / "config_used.json");
+        cfg << config_.toJson().dump(2) << '\n';
+    }
+    LOG_INFO("app", "starting " << config_.video.channels << "ch " << config_.video.width << 'x' << config_.video.height
+                                << " @" << config_.video.fps << "fps, sync=" << toString(config_.video.syncMode)
+                                << ", output=" << config_.outputDir);
+
+    // Consumers first so no frame is produced into a stopped stage.
+    for (auto& r : recorders_) r->start();
+    syncStage_->start();
+    for (auto& c : cameras_) c->start(*syncStage_);
+    if (trigger_) trigger_->start();
+
+    if (sensorRecorder_) sensorRecorder_->start();
+    if (sensorSampler_) sensorSampler_->start();
+    if (reporter_) reporter_->start();
+    if (mqttClient_) mqttClient_->start();
+}
+
+void Application::stop() {
+    if (!started_ || stopped_) return;
+    stopped_ = true;
+    LOG_INFO("app", "stopping");
+
+    if (mqttClient_) mqttClient_->stop();  // no new commands during shutdown
+    // Producers first, then drain downstream in order -> no frame is lost in a queue.
+    if (trigger_) trigger_->stop();
+    for (auto& c : cameras_) c->stop();
+    syncStage_->stop();
+    for (auto& r : recorders_) r->stop();
+    if (sensorSampler_) sensorSampler_->stop();
+    if (sensorRecorder_) sensorRecorder_->stop();
+    syncLogger_->flush();
+    controller_->stopRecording();  // final status shows "idle"
+    if (reporter_) reporter_->stop();
+    writeRunSummary();
+}
+
+void Application::writeRunSummary() {
+    nlohmann::json summary = aggregator_->collectStatus();
+    summary["config"] = config_.toJson();
+    if (reporter_) {
+        const auto r = reporter_->stats();
+        summary["statusReporting"] = {{"sent", r.sent}, {"failed", r.failed}, {"lastError", r.lastError}};
+    }
+    std::ofstream out(std::filesystem::path(config_.outputDir) / "run_summary.json");
+    out << summary.dump(2) << '\n';
+
+    const SyncReport s = syncMonitor_->snapshot();
+    LOG_INFO("app", "sync summary: sets=" << s.sets << " complete=" << s.completeSets << " partial=" << s.partialSets
+                                          << " outOfSpec=" << s.outOfSpecSets << " skew(us) mean=" << s.meanSkewUs
+                                          << " p99=" << s.p99SkewUs << " max=" << s.maxSkewUs
+                                          << " threshold=" << s.thresholdUs);
+}
+
+int Application::run(const std::atomic<bool>& stopRequested) {
+    using namespace std::chrono;
+    start();
+    const auto begin = steady_clock::now();
+    auto lastLog = begin;
+    while (!stopRequested.load()) {
+        std::this_thread::sleep_for(100ms);
+        const auto now = steady_clock::now();
+        if (config_.durationSec > 0 && now - begin >= duration<double>(config_.durationSec)) break;
+        if (now - lastLog >= 5s) {
+            lastLog = now;
+            const SyncReport s = syncMonitor_->snapshot();
+            const auto st = syncStage_->stats();
+            LOG_INFO("app", "sets=" << s.sets << " partial=" << s.partialSets << " outOfSpec=" << s.outOfSpecSets
+                                    << " maxSkew=" << s.maxSkewUs << "us p99=" << s.p99SkewUs
+                                    << "us inputDropped=" << st.inputDropped << " segment=" << scheduler_->currentIndex()
+                                    << " recording=" << (controller_->isRecording() ? "yes" : "no"));
+        }
+    }
+    stop();
+    return 0;
+}
+
+}  // namespace gmsl

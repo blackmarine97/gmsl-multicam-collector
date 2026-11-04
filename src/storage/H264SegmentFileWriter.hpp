@@ -1,38 +1,24 @@
 #pragma once
 
-#include <filesystem>
-#include <fstream>
-#include <memory>
-
-#include "storage/ISegmentWriter.hpp"
-#include "storage/SegmentManifest.hpp"
+#include "storage/SegmentFileWriter.hpp"
 
 namespace gmsl {
 
-/// Layout:  <root>/ch<N>/ch<N>_seg<index>.h264        (Annex-B elementary stream)
-///          <root>/ch<N>/ch<N>_seg<index>.frames.csv  (per-frame timestamps)
-/// Files are written as *.part and renamed on close, so a reader never sees a
-/// half-written segment as complete.
-class H264SegmentFileWriter final : public ISegmentWriter {
+/// Raw Annex-B elementary stream (.h264). Simple and streamable: a file cut short
+/// by a crash is still decodable up to the cut, but it carries no timing, so the
+/// frames.csv next to it is the only record of capture timestamps.
+class H264SegmentFileWriter final : public SegmentFileWriter {
 public:
-    H264SegmentFileWriter(std::filesystem::path root, std::shared_ptr<SegmentManifest> manifest);
-    ~H264SegmentFileWriter() override;
+    H264SegmentFileWriter(std::filesystem::path root, std::shared_ptr<SegmentManifest> manifest)
+        : SegmentFileWriter(std::move(root), std::move(manifest), ".h264") {}
+    ~H264SegmentFileWriter() override { closeQuietly(); }
 
-    void open(const SegmentInfo& info) override;
-    void write(const EncodedPacket& packet, const FrameRecord& record) override;
-    void close() override;
-    bool isOpen() const override { return video_.is_open(); }
-    std::uint64_t bytesWritten() const override { return totalBytes_; }
-
-private:
-    std::filesystem::path root_;
-    std::shared_ptr<SegmentManifest> manifest_;
-    std::ofstream video_;
-    std::ofstream frames_;
-    std::filesystem::path videoPath_;
-    std::filesystem::path framesPath_;
-    SegmentEntry current_;
-    std::uint64_t totalBytes_{0};
+protected:
+    void beginMedia(std::ostream&, const SegmentInfo&) override {}
+    void writeMedia(std::ostream& out, const EncodedPacket& packet) override {
+        out.write(reinterpret_cast<const char*>(packet.data.data()), static_cast<std::streamsize>(packet.data.size()));
+    }
+    void finishMedia(std::ostream&) override {}
 };
 
 }  // namespace gmsl

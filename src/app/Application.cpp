@@ -6,11 +6,17 @@
 #include <random>
 #include <thread>
 
+#include "app/SimulatedFaultControl.hpp"
+#include "capture/DeviceCamera.hpp"
+#include "capture/SimulatedGmslCamera.hpp"
+#include "capture/V4l2Device.hpp"
 #include "codec/X264Encoder.hpp"
 #include "control/RecordingCommands.hpp"
 #include "core/Logger.hpp"
+#include "core/TimeFormat.hpp"
 #include "sensor/SimulatedSensors.hpp"
 #include "storage/H264SegmentFileWriter.hpp"
+#include "storage/Mp4SegmentFileWriter.hpp"
 
 namespace gmsl {
 
@@ -37,31 +43,58 @@ void Application::build() {
     // --- capture -----------------------------------------------------------
     const std::size_t frameBytes = VideoFrame::i420Size(v.width, v.height);
     pool_ = FrameBufferPool::create(frameBytes, channels * 4, channels * (v.encoderQueue + 8) + v.captureQueue);
-    if (v.syncMode == SyncMode::Fsync) trigger_ = std::make_unique<FsyncTriggerGenerator>(clock_, v.fps);
-
-    std::mt19937_64 rng(sim.seed);
-    std::uniform_real_distribution<double> offsetUs(0.0, sim.maxSensorOffsetUs);
-    std::uniform_real_distribution<double> ppm(-sim.freeRunPpm, sim.freeRunPpm);
-    for (int ch = 0; ch < v.channels; ++ch) {
-        CameraSimConfig c;
-        c.channel = ch;
-        c.width = v.width;
-        c.height = v.height;
-        c.fps = v.fps;
-        c.mode = v.syncMode;
-        c.sensorOffsetNs = usToNs(offsetUs(rng));
-        c.jitterStdNs = usToNs(sim.jitterStdUs);
-        c.latencyMinNs = msToNs(sim.latencyMinMs);
-        c.latencyMaxNs = msToNs(sim.latencyMaxMs);
-        c.dropProbability = sim.dropProbability;
-        c.freeRunPpm = ppm(rng);
-        c.seed = sim.seed * 1000 + static_cast<std::uint64_t>(ch);
-        cameras_.push_back(std::make_unique<SimulatedGmslCamera>(c, clock_, trigger_.get(), pool_));
+    if (v.backend == "v4l2") {
+        // FSYNC comes from the deserializer here; there is nothing to trigger in software.
+        const PixelFormat format = parsePixelFormat(v.v4l2PixelFormat);
+        for (int ch = 0; ch < v.channels; ++ch) {
+            V4l2DeviceConfig device;
+            device.path = v.v4l2Devices[static_cast<std::size_t>(ch)];
+            device.width = v.width;
+            device.height = v.height;
+            device.fps = v.fps;
+            device.format = format;
+            cameras_.push_back(std::make_unique<DeviceCamera>(DeviceCameraConfig{ch, v.width, v.height, format},
+                                                              std::make_unique<V4l2Device>(device), clock_, pool_));
+        }
+    } else {
+        if (v.syncMode == SyncMode::Fsync) trigger_ = std::make_unique<FsyncTriggerGenerator>(clock_, v.fps);
+        std::mt19937_64 rng(sim.seed);
+        std::uniform_real_distribution<double> offsetUs(0.0, sim.maxSensorOffsetUs);
+        std::uniform_real_distribution<double> ppm(-sim.freeRunPpm, sim.freeRunPpm);
+        std::vector<ILinkFaultInjector*> faultInjectors;
+        for (int ch = 0; ch < v.channels; ++ch) {
+            CameraSimConfig c;
+            c.channel = ch;
+            c.width = v.width;
+            c.height = v.height;
+            c.fps = v.fps;
+            c.mode = v.syncMode;
+            c.sensorOffsetNs = usToNs(offsetUs(rng));
+            c.jitterStdNs = usToNs(sim.jitterStdUs);
+            c.latencyMinNs = msToNs(sim.latencyMinMs);
+            c.latencyMaxNs = msToNs(sim.latencyMaxMs);
+            c.dropProbability = sim.dropProbability;
+            c.freeRunPpm = ppm(rng);
+            c.seed = sim.seed * 1000 + static_cast<std::uint64_t>(ch);
+            auto camera = std::make_unique<SimulatedGmslCamera>(c, clock_, trigger_.get(), pool_);
+            faultInjectors.push_back(camera.get());
+            cameras_.push_back(std::move(camera));
+        }
+        faults_ = std::make_unique<SimulatedFaultControl>(faultInjectors);
     }
 
     // --- encode + storage ----------------------------------------------------
     scheduler_ = std::make_unique<SegmentScheduler>(static_cast<TimestampNs>(v.segmentSeconds * 1e9));
     manifest_ = std::make_shared<SegmentManifest>(out / "segments.csv");
+    if (const auto stale = SegmentRetention::removeStaleParts(out); stale > 0)
+        LOG_WARN("app", "removed " << stale << " incomplete file(s) from a previous run");
+    std::filesystem::remove(out / "deleted_segments.csv");
+    if (config_.storage.maxTotalMB > 0 || config_.storage.minFreeMB > 0) {
+        constexpr std::uint64_t kMB = 1024 * 1024;
+        retention_ = std::make_unique<SegmentRetention>(
+            out, RetentionPolicy{config_.storage.maxTotalMB * kMB, config_.storage.minFreeMB * kMB});
+        manifest_->onAppend([this](const SegmentEntry& e) { retention_->onSegmentClosed(e); });
+    }
     EncoderSettings enc;
     enc.width = v.width;
     enc.height = v.height;
@@ -73,10 +106,21 @@ void Application::build() {
     enc.profile = v.profile;
     enc.threads = v.encoderThreads;
     X264EncoderFactory encoderFactory;
+    {
+        // Fail at startup: otherwise a bad preset/tune/profile only shows up as an
+        // encode error on every frame and the run "succeeds" with no video.
+        auto probe = encoderFactory.create();
+        probe->open(enc);
+        probe->flush();
+    }
     std::vector<ChannelRecorder*> recorderPtrs;
+    auto makeWriter = [&]() -> std::unique_ptr<ISegmentWriter> {
+        if (v.container == "mp4") return std::make_unique<Mp4SegmentFileWriter>(out, manifest_);
+        return std::make_unique<H264SegmentFileWriter>(out, manifest_);
+    };
     for (int ch = 0; ch < v.channels; ++ch) {
-        recorders_.push_back(std::make_unique<ChannelRecorder>(
-            ch, encoderFactory.create(), enc, std::make_unique<H264SegmentFileWriter>(out, manifest_), v.encoderQueue));
+        recorders_.push_back(
+            std::make_unique<ChannelRecorder>(ch, encoderFactory.create(), enc, makeWriter(), v.encoderQueue));
         recorderPtrs.push_back(recorders_.back().get());
     }
     dispatcher_ = std::make_unique<RecordingDispatcher>(recorderPtrs, *scheduler_);
@@ -117,6 +161,7 @@ void Application::build() {
     controller_ = std::make_unique<RecordingController>(targets, v.fps, v.minFps, v.maxFps);
     commands_ = std::make_unique<CommandDispatcher>();
     registerRecordingCommands(*commands_, *controller_);
+    if (faults_) registerFaultCommands(*commands_, *faults_);
 
     if (config_.mqtt.enabled) {
         mqtt::ClientConfig mc;
@@ -127,9 +172,31 @@ void Application::build() {
         mc.connect.will = mqtt::Will{MqttControlChannel::onlineTopic(config_.deviceId), "false", 0, true};
         if (!config_.mqtt.username.empty()) mc.connect.username = config_.mqtt.username;
         if (!config_.mqtt.password.empty()) mc.connect.password = config_.mqtt.password;
+        if (config_.mqtt.tls.enabled) {
+            const auto& t = config_.mqtt.tls;
+            mc.tls = net::TlsOptions{t.caFile, t.certFile, t.keyFile, t.verifyPeer};
+        }
         mqttClient_ = std::make_unique<mqtt::Client>(mc);
         controlChannel_ = std::make_unique<MqttControlChannel>(*mqttClient_, *commands_, config_.deviceId);
         controlChannel_->attach();
+    }
+
+    // --- channel supervision ---------------------------------------------------
+    if (config_.health.enabled) {
+        SupervisorConfig sc;
+        sc.stallTimeoutNs = msToNs(config_.health.stallTimeoutMs);
+        sc.reconnectMinNs = msToNs(config_.health.reconnectMinMs);
+        sc.reconnectMaxNs = msToNs(config_.health.reconnectMaxMs);
+        supervisor_ = std::make_unique<ChannelSupervisor>(cameraPtrs, clock_, sc);
+        if (controlChannel_) {
+            supervisor_->onEvent([this](const ChannelHealth& h, const std::string& detail) {
+                controlChannel_->publishEvent({{"type", "channel_state"},
+                                               {"channel", h.channel},
+                                               {"state", toString(h.state)},
+                                               {"detail", detail},
+                                               {"timestamp", utcIso8601Now()}});
+            });
+        }
     }
 
     // --- status --------------------------------------------------------------
@@ -147,16 +214,20 @@ void Application::build() {
     src.sensors = sensorCache_.get();
     src.mqttClient = mqttClient_.get();
     src.controlChannel = controlChannel_.get();
+    src.supervisor = supervisor_.get();
+    src.retention = retention_.get();
     aggregator_ = std::make_unique<StatusAggregator>(src);
 
     if (config_.status.enabled) {
-        httpClient_ = std::make_unique<HttpLibClient>(config_.status.baseUrl,
-                                                      std::chrono::milliseconds(config_.status.timeoutMs));
+        httpClient_ = std::make_unique<HttpLibClient>(config_.status.baseUrl, std::chrono::milliseconds(config_.status.timeoutMs),
+                                                      HttpClientOptions{config_.status.authToken, config_.status.caFile});
         reporter_ = std::make_unique<StatusReporter>(
             *aggregator_, *httpClient_, "/api/v1/devices/" + config_.deviceId + "/status",
             std::chrono::milliseconds(static_cast<long long>(config_.status.intervalSec * 1000)));
         controller_->setStatusReportRequest([this] { reporter_->requestImmediateReport(); });
     }
+    if (config_.metrics.enabled)
+        metrics_ = std::make_unique<MetricsServer>(*aggregator_, config_.metrics.bindAddress, config_.metrics.port);
 }
 
 void Application::start() {
@@ -175,11 +246,13 @@ void Application::start() {
     syncStage_->start();
     for (auto& c : cameras_) c->start(*syncStage_);
     if (trigger_) trigger_->start();
+    if (supervisor_) supervisor_->start();
 
     if (sensorRecorder_) sensorRecorder_->start();
     if (sensorSampler_) sensorSampler_->start();
     if (reporter_) reporter_->start();
     if (mqttClient_) mqttClient_->start();
+    if (metrics_) metrics_->start();
 }
 
 void Application::stop() {
@@ -187,7 +260,12 @@ void Application::stop() {
     stopped_ = true;
     LOG_INFO("app", "stopping");
 
-    if (mqttClient_) mqttClient_->stop();  // no new commands during shutdown
+    if (metrics_) metrics_->stop();
+    if (supervisor_) supervisor_->stop();  // before the cameras, or stopping reads as a stall
+    if (mqttClient_) {
+        controlChannel_->announceOffline();
+        mqttClient_->stop();  // no new commands during shutdown
+    }
     // Producers first, then drain downstream in order -> no frame is lost in a queue.
     if (trigger_) trigger_->stop();
     for (auto& c : cameras_) c->stop();
@@ -238,6 +316,13 @@ int Application::run(const std::atomic<bool>& stopRequested) {
         }
     }
     stop();
+
+    std::uint64_t errors = 0;
+    for (const auto& r : recorders_) errors += r->stats().errors;
+    if (errors > 0) {
+        LOG_ERROR("app", errors << " encode/write error(s) during the run; some video is missing");
+        return kExitRecordingErrors;
+    }
     return 0;
 }
 

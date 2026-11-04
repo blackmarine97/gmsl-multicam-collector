@@ -16,7 +16,9 @@ gmsl_module(gmsl_core
     DEPS Threads::Threads)
 
 gmsl_module(gmsl_capture
-    SOURCES capture/FsyncTriggerGenerator.cpp capture/SimulatedGmslCamera.cpp capture/TestPattern.cpp
+    SOURCES capture/ChannelSupervisor.cpp capture/DeviceCamera.cpp capture/FsyncTriggerGenerator.cpp
+            capture/PixelFormat.cpp capture/SimulatedGmslCamera.cpp capture/V4l2Device.cpp
+            capture/TestPattern.cpp
     DEPS gmsl_core)
 
 gmsl_module(gmsl_sync
@@ -28,7 +30,7 @@ gmsl_module(gmsl_codec
     DEPS gmsl_core gmsl_x264)
 
 gmsl_module(gmsl_storage
-    SOURCES storage/SegmentScheduler.cpp storage/SegmentManifest.cpp storage/H264SegmentFileWriter.cpp
+    SOURCES storage/SegmentScheduler.cpp storage/SegmentManifest.cpp storage/SegmentFileWriter.cpp storage/Mp4SegmentFileWriter.cpp storage/SegmentRetention.cpp
             storage/ChannelRecorder.cpp storage/RecordingDispatcher.cpp
     DEPS gmsl_core gmsl_sync)
 
@@ -37,12 +39,12 @@ gmsl_module(gmsl_sensor
     DEPS gmsl_core gmsl_storage)
 
 gmsl_module(gmsl_control
-    SOURCES control/ControlCommand.cpp control/RecordingCommands.cpp
+    SOURCES control/ControlCommand.cpp control/FaultCommands.cpp control/RecordingCommands.cpp
     DEPS nlohmann_json::nlohmann_json)
 
 gmsl_module(gmsl_net
-    SOURCES net/TcpSocket.cpp net/MqttCodec.cpp net/MqttClient.cpp net/MqttControlChannel.cpp
-            net/HttpClient.cpp net/StatusReporter.cpp
+    SOURCES net/TcpSocket.cpp net/TlsStream.cpp net/MqttCodec.cpp net/MqttClient.cpp net/MqttControlChannel.cpp
+            net/HttpClient.cpp net/StatusReporter.cpp net/MetricsServer.cpp net/PrometheusFormat.cpp
     DEPS gmsl_core gmsl_control httplib::httplib nlohmann_json::nlohmann_json)
 
 gmsl_module(gmsl_app
@@ -54,3 +56,8 @@ add_executable(gmsl_collector app/main.cpp)
 target_link_libraries(gmsl_collector PRIVATE gmsl_app)
 target_compile_options(gmsl_collector PRIVATE ${GMSL_WARNINGS})
 install(TARGETS gmsl_collector RUNTIME DESTINATION bin)
+
+if(GMSL_ENABLE_TLS)
+    target_compile_definitions(gmsl_net PUBLIC GMSL_HAS_TLS)
+    target_link_libraries(gmsl_net PUBLIC OpenSSL::SSL OpenSSL::Crypto)
+endif()

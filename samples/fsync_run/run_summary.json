@@ -2,13 +2,31 @@
   "config": {
     "deviceId": "gmsl-sim-01",
     "durationSec": 30.0,
+    "health": {
+      "enabled": true,
+      "reconnectMaxMs": 1000.0,
+      "reconnectMinMs": 200.0,
+      "stallTimeoutMs": 500.0
+    },
     "logLevel": "info",
+    "metrics": {
+      "bindAddress": "127.0.0.1",
+      "enabled": false,
+      "port": 9100
+    },
     "mqtt": {
       "enabled": false,
       "host": "localhost",
       "keepAliveSec": 30,
       "password": "",
       "port": 1883,
+      "tls": {
+        "caFile": "",
+        "certFile": "",
+        "enabled": false,
+        "keyFile": "",
+        "verifyPeer": true
+      },
       "username": ""
     },
     "outputDir": "/home/bae/demo",
@@ -28,10 +46,16 @@
       "seed": 42
     },
     "status": {
-      "baseUrl": "http://127.0.0.1:8080",
+      "authToken": "",
+      "baseUrl": "http://127.0.0.1:18080",
+      "caFile": "",
       "enabled": true,
       "intervalSec": 5.0,
       "timeoutMs": 2000
+    },
+    "storage": {
+      "maxTotalMB": 0,
+      "minFreeMB": 0
     },
     "sync": {
       "matchWindowMs": 10.0,
@@ -39,9 +63,11 @@
       "maxWaitMs": 100.0
     },
     "video": {
+      "backend": "simulated",
       "bitrateKbps": 4000,
       "captureQueue": 64,
       "channels": 4,
+      "container": "h264",
       "encoderQueue": 30,
       "encoderThreads": 0,
       "fps": 30.0,
@@ -54,6 +80,8 @@
       "segmentSeconds": 10.0,
       "syncMode": "fsync",
       "tune": "zerolatency",
+      "v4l2Devices": [],
+      "v4l2PixelFormat": "uyvy",
       "width": 1920
     }
   },
@@ -65,7 +93,7 @@
   "sensors": [
     {
       "id": "humidity0",
-      "timestampNs": 474234626676,
+      "timestampNs": 59152174434,
       "type": "humidity",
       "unit": "%RH",
       "values": {
@@ -74,18 +102,18 @@
     },
     {
       "id": "imu0",
-      "timestampNs": 474304472830,
+      "timestampNs": 59192157089,
       "type": "acceleration",
       "unit": "m/s^2",
       "values": {
-        "x": -0.0529,
-        "y": 0.0774,
-        "z": 9.9461
+        "x": -0.0247,
+        "y": -0.0835,
+        "z": 9.6795
       }
     },
     {
       "id": "temp0",
-      "timestampNs": 474234499945,
+      "timestampNs": 59152158253,
       "type": "temperature",
       "unit": "degC",
       "values": {
@@ -98,6 +126,9 @@
     "failed": 0,
     "lastError": "",
     "sent": 6
+  },
+  "storage": {
+    "retentionEnabled": false
   },
   "sync": {
     "completeSets": 899,
@@ -118,65 +149,127 @@
     "partialSets": 2,
     "queueDepth": 0,
     "sets": 901,
+    "skewHistogramUs": [
+      {
+        "count": 321,
+        "le": 250
+      },
+      {
+        "count": 788,
+        "le": 500
+      },
+      {
+        "count": 896,
+        "le": 750
+      },
+      {
+        "count": 899,
+        "le": 1000
+      },
+      {
+        "count": 899,
+        "le": 1500
+      },
+      {
+        "count": 899,
+        "le": 2000
+      },
+      {
+        "count": 899,
+        "le": 5000
+      },
+      {
+        "count": 899,
+        "le": 10000
+      }
+    ],
     "thresholdUs": 2000
   },
-  "timestamp": "2026-10-16T05:35:55.962Z",
-  "uptimeSec": 30.13,
+  "timestamp": "2026-11-04T14:09:21.892Z",
+  "uptimeSec": 30.09,
   "video": {
     "channels": [
       {
-        "avgEncodeMs": 8.02,
-        "bitrateKbps": 0.0,
-        "bytesWritten": 1772540,
+        "avgEncodeMs": 6.77,
+        "bitrateKbps": 448.0,
+        "bytesWritten": 1772555,
         "channel": 0,
         "encoderQueueDepth": 0,
         "errors": 0,
-        "fps": 0.0,
+        "fps": 29.95,
         "framesDelivered": 901,
         "framesEncoded": 901,
         "framesLost": 0,
+        "health": {
+          "reconnectAttempts": 0,
+          "recoveries": 0,
+          "stallEvents": 0,
+          "state": "healthy",
+          "totalDowntimeMs": 0.0
+        },
         "segmentsClosed": 3,
         "triggersMissed": 0
       },
       {
-        "avgEncodeMs": 7.81,
-        "bitrateKbps": 0.0,
+        "avgEncodeMs": 6.8,
+        "bitrateKbps": 449.0,
         "bytesWritten": 1775615,
         "channel": 1,
         "encoderQueueDepth": 0,
         "errors": 0,
-        "fps": 0.0,
+        "fps": 29.95,
         "framesDelivered": 901,
         "framesEncoded": 901,
         "framesLost": 0,
+        "health": {
+          "reconnectAttempts": 0,
+          "recoveries": 0,
+          "stallEvents": 0,
+          "state": "healthy",
+          "totalDowntimeMs": 0.0
+        },
         "segmentsClosed": 3,
         "triggersMissed": 0
       },
       {
-        "avgEncodeMs": 7.94,
-        "bitrateKbps": 0.0,
+        "avgEncodeMs": 6.79,
+        "bitrateKbps": 429.0,
         "bytesWritten": 1660007,
         "channel": 2,
         "encoderQueueDepth": 0,
         "errors": 0,
-        "fps": 0.0,
+        "fps": 29.95,
         "framesDelivered": 899,
         "framesEncoded": 899,
         "framesLost": 2,
+        "health": {
+          "reconnectAttempts": 0,
+          "recoveries": 0,
+          "stallEvents": 0,
+          "state": "healthy",
+          "totalDowntimeMs": 0.0
+        },
         "segmentsClosed": 3,
         "triggersMissed": 0
       },
       {
-        "avgEncodeMs": 7.94,
-        "bitrateKbps": 0.0,
+        "avgEncodeMs": 6.74,
+        "bitrateKbps": 442.0,
         "bytesWritten": 1714141,
         "channel": 3,
         "encoderQueueDepth": 0,
         "errors": 0,
-        "fps": 0.0,
+        "fps": 29.95,
         "framesDelivered": 901,
         "framesEncoded": 901,
         "framesLost": 0,
+        "health": {
+          "reconnectAttempts": 0,
+          "recoveries": 0,
+          "stallEvents": 0,
+          "state": "healthy",
+          "totalDowntimeMs": 0.0
+        },
         "segmentsClosed": 3,
         "triggersMissed": 0
       }

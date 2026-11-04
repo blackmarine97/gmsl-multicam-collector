@@ -1,0 +1,54 @@
+#pragma once
+
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <optional>
+#include <string>
+
+#include "storage/ISegmentWriter.hpp"
+#include "storage/SegmentManifest.hpp"
+
+namespace gmsl {
+
+/// File handling shared by all container formats (Template Method):
+///
+///   <root>/ch<N>/ch<N>_seg<index>.<ext>        media, format decided by the subclass
+///   <root>/ch<N>/ch<N>_seg<index>.frames.csv   per-frame timestamps
+///
+/// Files are written as *.part and renamed on close, so a reader never sees a
+/// half-written segment as complete. Subclasses only turn packets into bytes.
+class SegmentFileWriter : public ISegmentWriter {
+public:
+    void open(const SegmentInfo& info) final;
+    void write(const EncodedPacket& packet, const FrameRecord& record) final;
+    void close() final;
+    bool isOpen() const final { return media_.is_open(); }
+    std::uint64_t bytesWritten() const final { return totalBytes_; }
+
+protected:
+    SegmentFileWriter(std::filesystem::path root, std::shared_ptr<SegmentManifest> manifest, std::string extension);
+
+    /// Most derived destructors call this: close() cannot run from the base
+    /// destructor, because the subclass finishMedia() is already gone by then.
+    void closeQuietly() noexcept;
+
+    virtual void beginMedia(std::ostream& out, const SegmentInfo& info) = 0;
+    virtual void writeMedia(std::ostream& out, const EncodedPacket& packet) = 0;
+    virtual void finishMedia(std::ostream& out) = 0;
+
+private:
+    const std::filesystem::path root_;
+    const std::shared_ptr<SegmentManifest> manifest_;
+    const std::string extension_;
+    std::ofstream media_;
+    std::ofstream frames_;
+    std::filesystem::path mediaPath_;
+    std::filesystem::path framesPath_;
+    SegmentEntry current_;
+    std::uint64_t totalBytes_{0};
+    std::optional<std::uint64_t> lastIndex_;
+    unsigned attempt_{0};
+};
+
+}  // namespace gmsl

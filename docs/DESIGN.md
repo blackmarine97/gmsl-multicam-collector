@@ -17,6 +17,7 @@
 12. [테스트 전략](#12-테스트-전략)
 13. [실제 하드웨어로 옮길 때](#13-실제-하드웨어로-옮길-때)
 14. [한계와 개선 방향](#14-한계와-개선-방향)
+15. [과제 범위를 넘어 추가한 기능](#15-과제-범위를-넘어-추가한-기능)
 
 ---
 
@@ -33,7 +34,9 @@
 | MQTT 제어 명령 수신 | MQTT 3.1.1 클라이언트 직접 구현(코덱/전송 분리), `CommandDispatcher` + 명령별 핸들러 | §9 |
 | OpenAPI 서버 Docker 연동 | spec-first `openapi.yaml` → Python 서버 구현, Swagger UI, Prism 목 서버, compose | §9 |
 | C++17, SOLID, Producer–Consumer | §7, §10 | |
-| 유닛·통합 테스트 | 66 + 12 (C++), 5 (Python), 새니타이저 빌드 | §12 |
+| 유닛·통합 테스트 | 109 + 24 (C++), 9 (Python), 스모크, 실제 브로커 시험, 새니타이저 빌드 | §12 |
+
+과제 조건에 없지만 추가한 기능(카메라 재연결, MP4, 디스크 관리, Prometheus, TLS, V4L2 등)은 [§15](#15-과제-범위를-넘어-추가한-기능)에 있습니다.
 
 ## 2. 아키텍처 개요
 
@@ -519,10 +522,12 @@ sequenceDiagram
 | 큐 | 생산자 → 소비자 | 정책 | 이유 |
 |---|---|---|---|
 | 캡처 → 동기화 | 카메라 N → SyncStage 1 (MPSC) | **DropOldest** (64) | 센서는 멈출 수 없습니다. 하류가 밀리면 가장 오래된 프레임을 버리는 게 실시간 시스템에서 맞는 선택입니다. 버린 수는 `inputDropped`로 셉니다. |
-| 디스패처 → 레코더 | 동기화 1 → 채널 레코더 1 (SPSC×N) | **Block** (30) | 동기화 이후에는 손실이 없어야 합니다. 여기서 프레임을 버리면 채널마다 세그먼트 내용이 달라집니다. 실시간 손실은 한 곳(위 큐)에서만 생기게 해서 손실 통계가 정직해집니다. |
+| 디스패처 → 레코더 | 동기화 1 → 채널 레코더 1 (SPSC×N) | **Block** (30) | 동기화 이후에는 손실이 없어야 합니다. 여기서 프레임을 버리면 채널마다 세그먼트 내용이 달라집니다. 과부하는 위쪽 캡처 큐의 드롭으로 나타납니다. |
 | 센서 샘플 | 샘플러 → 레코더 | DropOldest (4096) | 디스크가 느려도 샘플러 타이밍이 흔들리지 않게 합니다. |
 
-- 블로킹 큐가 차면 동기화 스레드가 멈추고, 그 압력이 캡처 큐까지 전달되어 거기서 오래된 프레임이 버려집니다. 결과적으로 "어디서 얼마나 잃었는지"가 한 지표에 모입니다.
+- 블로킹 큐가 차면 동기화 스레드가 멈추고, 그 압력이 캡처 큐까지 전달되어 거기서 오래된 프레임이 버려집니다(`inputDropped`).
+- 프레임이 사라지는 지점은 세 가지이고 각각 따로 집계합니다: 링크 손실(`framesLost`), 과부하에 따른 캡처 큐 드롭(`inputDropped`), maxWait보다 늦게 도착한 프레임(`lateFrames`).
+- 동기화 스레드는 큐에 쌓인 프레임을 **전부 꺼낸 뒤** 시간 초과를 판정합니다. 한 장씩 꺼내며 판정하던 처음 구현은 과부하 뒤에 멀쩡한 프레임을 "늦었다"며 대량으로 버렸습니다(DEVLOG §9.1).
 - 메모리 상한은 `(64 + 30×N + 여유)` 프레임입니다. 2MP I420(3.1 MB) 기준 최악 약 600 MB이고, `FrameBufferPool`이 보관 개수 상한(`maxRetained`)을 둡니다.
 - `FrameBufferPool`이 없으면 4ch×30fps에서 초당 약 370 MB를 할당·해제합니다. 버퍼는 `shared_ptr`과 커스텀 deleter로 마지막 사용자가 놓는 순간 풀에 돌아가고, 풀이 먼저 사라지면 그냥 해제됩니다(`weak_ptr`). 프레임 복사는 포인터 복사뿐입니다.
 
@@ -539,7 +544,7 @@ sequenceDiagram
 | 세그먼트 번호는 재시작해도 증가만 함 | 녹화를 중지했다가 다시 시작해도 기존 파일을 덮어쓰지 않습니다. |
 | `.part`로 쓰고 닫을 때 rename | 기록 중인 파일을 완성된 세그먼트로 오인하지 않습니다(업로더 등 외부 소비자 보호). |
 | `segments.csv` 매니페스트는 줄마다 flush | 프로세스가 죽어도 이미 닫힌 세그먼트 목록은 남습니다. |
-| raw `.h264` + `.frames.csv` | 컨테이너 의존(libavformat)을 피하면서 프레임 단위로 정확한 타임스탬프를 보존합니다. |
+| `.frames.csv` + 형식 선택(`video.container`) | 기본은 raw `.h264`, 선택하면 MP4입니다(§15.2). 어느 쪽이든 프레임별 캡처 시각은 `.frames.csv`에 남습니다. |
 
 ## 9. 네트워크: HTTP·MQTT·OpenAPI
 
@@ -560,7 +565,8 @@ sequenceDiagram
 - 필요한 기능(CONNECT/Will, SUBSCRIBE, PUBLISH QoS 0/1, PUBACK, PING, 재접속)이 작고 명세가 명확합니다.
 - 서드파티 의존(paho-mqtt-c/cpp)과 빌드 복잡도가 줄어듭니다.
 - **코덱(순수 함수)과 전송(소켓 + 스레드)을 분리**해서 코덱은 명세 표의 바이트와 1:1로 대조하는 단위 테스트로, 전송은 실제 TCP를 쓰는 가짜 브로커로 테스트합니다.
-- 트레이드오프: TLS, QoS 2, 세션 지속, 오프라인 큐는 구현하지 않았습니다. 운영 환경에서 TLS가 필요하면 `mqtt::Client`를 감싼 인터페이스 뒤에서 paho로 바꾸는 게 맞습니다. 이 교체는 `MqttControlChannel`과 `Application` 두 곳에만 영향이 갑니다.
+- 트레이드오프: QoS 2, 세션 지속, 오프라인 큐는 구현하지 않았습니다. 이런 기능이 필요해지면 `mqtt::Client`를 paho로 바꾸는 게 맞고, 이 교체는 `MqttControlChannel`과 `Application` 두 곳에만 영향이 갑니다. TLS는 `IByteStream` 뒤에 추가했습니다(§15.5).
+- 실제 Mosquitto와의 상호 운용은 `scripts/test_real_broker.sh`로 확인합니다.
 - 송신이 QoS 0인 이유: ACK와 online은 요청 ID로 짝을 맞추거나 retained로 최신 상태만 의미가 있는 메시지라, 재전송 관리(QoS 1 송신 큐)의 복잡도를 감수할 이득이 작습니다. 수신 명령은 QoS 1로 구독해 브로커에서 장치까지의 전달을 보장합니다.
 
 ## 10. SOLID 적용
@@ -579,13 +585,16 @@ SOLID를 목표로 삼지는 않았습니다. 인터페이스는 **테스트 대
 
 | 상황 | 동작 |
 |---|---|
-| 설정 값 오류 | 시작 전에 `AppConfig::validate()`가 정확한 메시지로 거부합니다(예: matchWindow ≥ 주기/2, 지연 ≥ 주기, deviceId에 MQTT 와일드카드). 종료 코드 2. |
-| 원격 명령 값 오류 | `RecordingController`가 범위를 검사해 상태를 바꾸지 않고 사유를 반환하고, 오류 ACK를 보냅니다. 핸들러 예외는 `CommandDispatcher`가 실패 결과로 바꿉니다. |
+| 설정 값 오류 | 시작 전에 `AppConfig::validate()`가 정확한 메시지로 거부합니다(예: matchWindow ≥ 주기/2, 지연 ≥ 주기, 잘못된 deviceId, 음수·범위 밖 값, 오타 난 키). 종료 코드 2. |
+| 잘못된 인코더 설정 | 시작할 때 인코더를 시험으로 한 번 열어 바로 실패합니다. 종료 코드 1. |
+| 원격 명령 값 오류 | `RecordingController`가 범위를 검사해 상태를 바꾸지 않고 사유를 반환하고, 오류 ACK를 보냅니다. 파싱할 수 없는 페이로드(잘못된 UTF-8, `1e400`)에도 ACK를 보냅니다. 핸들러 예외는 `CommandDispatcher`가 실패 결과로 바꿉니다. |
+| 카메라 링크 끊김 | `ChannelSupervisor`가 감지해 백오프로 재연결합니다. 그동안 나머지 채널은 부분 세트로 계속 기록합니다(§15.1). |
 | 잘못된 MQTT 바이트 | `ProtocolError` → 세션을 끊고 백오프 후 재접속. |
 | 브로커 / 상태 서버 다운 | 재접속·백오프. 캡처 파이프라인에는 영향 없음(통합 테스트로 확인). |
 | 링크 손실 / 늦은 프레임 | 부분 세트, `missingFramesPerChannel`, `lateFrames`로 집계. 나머지 채널은 계속 기록합니다. |
-| 인코딩 / 디스크 오류 | 해당 채널만 오류 카운트 + 로그. 세그먼트 상태를 초기화하고 다음 프레임에서 새 세그먼트를 엽니다. 다른 채널은 영향 없음. |
+| 인코딩 / 디스크 오류 | 해당 채널만 오류 카운트 + 로그(빈도 제한). 저장된 내용은 닫아서 보존하고, 다음 프레임은 새 파일(`_r1`)에 기록합니다. 다른 채널은 영향 없음. 종료 코드 3으로 알립니다. |
 | SIGINT / SIGTERM | 시그널 핸들러는 atomic 플래그만 설정(async-signal-safe). 정상 종료 경로로 drain합니다. |
+| SIGPIPE | 무시합니다. 원격 쪽이 연결을 끊어도 쓰기 오류로 처리될 뿐 녹화가 죽지 않습니다(DEVLOG §10.3). |
 
 ## 12. 테스트 전략
 
@@ -596,14 +605,16 @@ SOLID를 목표로 삼지는 않았습니다. 인터페이스는 **테스트 대
 | 어댑터 | x264(SPS/PPS/IDR, keyint, 강제 IDR), 파일 라이터(.part rename), HTTP 클라이언트 | 실제 라이브러리 사용 |
 | 통합 | 전체 파이프라인, FSYNC/free-run, HTTP, MQTT(재접속 포함), 실행 중 원격 제어 | 실제 스레드·TCP. 외부 프로세스 없이 `ctest`만으로 실행 |
 | 시스템 | 2MP×4×30fps 30초 | `run_demo.sh` + `verify_sync.py` + `inspect_h264.py` |
+| 스모크 | 수집기·서버를 실제 프로세스로 띄워 33개 항목 검사 | `scripts/smoke_test.py` |
+| 실제 상대방 | Mosquitto(평문·TLS), HTTPS 서버, ffmpeg 디코딩 | `scripts/test_real_broker.sh`, CI |
 | 메모리·동시성 결함 | 전체 스위트 | ASan+UBSan, TSan 빌드 (`run_tests.sh --sanitize`) |
 
 ## 13. 실제 하드웨어로 옮길 때
 
 | 시뮬레이션 | 실제 구현 | 영향 범위 |
 |---|---|---|
-| `SimulatedGmslCamera` | `V4l2GmslCamera : ICameraSource` (mmap/DMABUF, `VIDIOC_DQBUF`, `v4l2_buffer.timestamp`는 CLOCK_MONOTONIC) | 새 클래스 + `Application::build` |
-| `FsyncTriggerGenerator` | deserializer FSYNC 레지스터 설정(I2C). 펄스는 하드웨어가 생성하므로 `ITriggerSource`가 필요 없습니다 | 카메라 생성부 |
+| `SimulatedGmslCamera` | `DeviceCamera` + `V4l2Device` (구현됨, `video.backend: v4l2`. 실제 장치 미검증, §15.6) | 설정만 변경 |
+| `FsyncTriggerGenerator` | deserializer FSYNC 레지스터 설정(I2C). 펄스는 하드웨어가 생성하므로 V4L2 경로는 트리거를 쓰지 않습니다. 레지스터 설정 자체는 미구현 | deserializer 드라이버 |
 | 트리거 history 8 | V4L2 버퍼 큐 깊이(`VIDIOC_REQBUFS`) | — |
 | `SteadyClock` | 그대로 (V4L2와 같은 CLOCK_MONOTONIC) | 없음 |
 | `X264Encoder` | Jetson이면 NVENC (`IVideoEncoder` 구현) | 새 클래스 |
@@ -617,8 +628,91 @@ SOLID를 목표로 삼지는 않았습니다. 인터페이스는 **테스트 대
 
 ## 14. 한계와 개선 방향
 
-- **MP4/MKV 컨테이너**: 현재는 raw Annex-B입니다. 재생 호환성이 필요하면 `ISegmentWriter` 구현으로 MP4 muxer(libavformat 또는 minimp4)를 추가하면 됩니다.
-- **MQTT TLS·인증서**: 개발용 익명 브로커만 구성했습니다.
-- **디스크 용량 관리**: 오래된 세그먼트 삭제나 업로드 후 정리 정책이 없습니다.
+- **실제 하드웨어 미검증**: V4L2 경로는 카메라 없이 작성했습니다. 위쪽 로직은 가짜 장치로 시험했지만 ioctl 순서는 실제 드라이버로 확인하지 못했습니다.
+- **Docker 미실행**: 개발 환경에 Docker가 없습니다. Compose 전체 기동은 CI의 `docker-e2e` 작업이 대신 검증하도록 작성했고, Grafana 대시보드는 문법만 확인했습니다.
+- **MP4 충돌 내성**: 인덱스(moov)를 닫을 때 쓰므로 비정상 종료 시 진행 중인 세그먼트는 재생할 수 없습니다. fragmented MP4로 해결할 수 있습니다. 내성이 중요하면 raw `.h264`를 쓰세요.
+- **설정 가능하지만 재시작이 필요한 값**: 브로커 주소, 해상도 등은 실행 중에 바꿀 수 없습니다.
 - **스레드 우선순위**: 실제 장치에서는 캡처·동기화 스레드에 `SCHED_FIFO`와 CPU 고정이 필요할 수 있습니다(권한 필요). 시뮬레이션에서는 트리거 history로 스케줄링 지연을 흡수합니다(DEVLOG §2).
 - **시계 동기화**: 여러 장치에 걸친 동기화(PTP/gPTP)는 범위 밖입니다. 단일 장치 안에서 채널 간 동기만 다룹니다.
+
+## 15. 과제 범위를 넘어 추가한 기능
+
+모두 기존 인터페이스 뒤에 구현체를 더하는 방식으로 넣었습니다. 파이프라인 코드의 변경이 작았다는 것 자체가 §10 설계의 검증입니다.
+
+| 기능 | 추가한 지점 | 바뀐 기존 코드 |
+|---|---|---|
+| 카메라 재연결 | `ICameraSource::reconnect()`, `ChannelSupervisor` | 조립 루트, 상태 보고 |
+| MP4 | `ISegmentWriter` 구현 추가 | 공통부를 `SegmentFileWriter`로 추출 |
+| 디스크 관리 | `SegmentManifest` 이벤트 구독 | 없음 |
+| TLS | `IByteStream` 구현 추가 | `mqtt::Client`가 소켓 대신 스트림 사용 |
+| V4L2 | `ICameraSource` 구현 추가 | 조립 루트 |
+
+### 15.1 카메라 재연결
+
+MQTT와 HTTP에는 처음부터 재접속이 있었지만 카메라에는 없었습니다. 링크가 끊긴 채널은 복구되지 않은 채 조용히 부분 세트만 만들었습니다.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Starting
+    Starting --> Healthy: 첫 프레임
+    Starting --> Down: stallTimeout 동안 프레임 없음
+    Healthy --> Down: stallTimeout 동안 프레임 없음
+    Down --> Down: reconnect() 재시도 (200 ms → 최대 1 s)
+    Down --> Healthy: 프레임 재개
+```
+
+- **복구의 기준은 실제 프레임**입니다. `reconnect()`가 true를 돌려줘도 프레임이 오기 전에는 Down입니다.
+- 상태 기계 전체가 `tick()` 하나에 있고 시간은 `IClock`에서 받으므로, 스레드 없이 `ManualClock`으로 백오프 간격까지 정확히 시험합니다.
+- `gmsl/<id>/event`로 상태 변화를 알리고, 상태 보고와 지표에 채널별 상태·재시도·중단 시간이 들어갑니다.
+- 장애 주입: `inject_link_failure{channel, seconds}` 명령(시뮬레이션 전용. V4L2 경로에는 등록되지 않습니다).
+
+실측(1080p×4, ch1에 2초 장애, 실제 브로커. `samples/recovery_run/`): 감지 0.52초, 복구까지 2.97초, 나머지 채널의 추가 손실 0, 기준 초과 세트 0, 최대 skew 729 µs. 처음에는 백오프 상한이 5초라 복구에 3.56초가 걸려 상한을 1초로 낮췄습니다.
+
+### 15.2 MP4
+
+외부 라이브러리 없이 ISO BMFF를 직접 씁니다(`Mp4SegmentFileWriter`). 표본은 도착하는 대로 `mdat`에 쓰고 인덱스(`moov`)는 닫을 때 씁니다. 캡처 시각이 트랙 타이밍이 되므로 파일 자체에 실제 프레임 시각이 남습니다.
+
+| | raw `.h264` | `.mp4` |
+|---|---|---|
+| 재생 | ffmpeg·VLC 등 일부 | 대부분의 플레이어 |
+| 파일에 타이밍 | 없음 (`.frames.csv`) | 있음 |
+| 비정상 종료 | 끊긴 지점까지 디코딩 가능 | 진행 중 세그먼트는 재생 불가 |
+
+B-프레임이 있는 설정을 위해 디코드 순서와 표시 순서가 다르면 `ctts`를 씁니다. ffmpeg로 B-프레임 유무 모두 디코딩을 확인했습니다.
+
+### 15.3 디스크 관리
+
+`storage.maxTotalMB`/`minFreeMB`를 넘으면 가장 오래된 세그먼트를 **모든 채널에서 함께** 지웁니다. 일부 채널만 지우면 남은 기록이 동기 세트가 아니게 되기 때문입니다. 가장 최신 세그먼트는 지우지 않습니다. 시작할 때 이전 실행이 남긴 `.part`를 정리합니다. 삭제 내역은 `deleted_segments.csv`에 남아, 검증 스크립트가 "의도적 삭제"와 "사라진 파일"을 구분합니다.
+
+### 15.4 Prometheus / Grafana
+
+`GET /metrics`는 상태 문서(`DeviceStatus`)를 변환한 결과입니다(`renderPrometheus`, 순수 함수). 원본이 하나이므로 HTTP 보고와 지표가 어긋날 수 없습니다. skew는 히스토그램으로 내보내 시간대별 p99를 볼 수 있습니다. `docker compose --profile monitoring`으로 Prometheus와 대시보드를 함께 띄웁니다.
+
+### 15.5 보안
+
+| 경로 | 방식 |
+|---|---|
+| MQTT | TLS 1.2+ (`IByteStream` 뒤의 `TlsStream`), 서버 인증서·호스트 이름 검증, 선택적 클라이언트 인증서, 사용자명/비밀번호 |
+| HTTP 보고 | HTTPS, Bearer 토큰(서버는 상수 시간 비교) |
+| 비밀값 | `config_used.json`과 요약 파일에는 `***`로 기록 |
+
+OpenSSL은 선택 의존입니다(`-DGMSL_ENABLE_TLS=ON`). 없이 빌드한 바이너리에 TLS 설정을 주면 시작할 때 거부합니다. `SSL` 객체는 스레드 안전하지 않은데 MQTT는 읽기와 쓰기가 서로 다른 스레드이므로, 소켓을 논블로킹으로 두고 SSL 호출만 잠근 뒤 대기(`poll`)는 잠금 밖에서 합니다.
+
+### 15.6 V4L2 백엔드
+
+```mermaid
+flowchart LR
+    S[ChannelSupervisor] -->|reconnect| C[DeviceCamera<br/>스레드·복구·변환]
+    C --> D{{IVideoDevice}}
+    D --> V[V4l2Device<br/>ioctl]
+    D --> F[FakeDevice<br/>단위 테스트]
+```
+
+`DeviceCamera`가 스레드와 복구를, `V4l2Device`가 시스템 콜만 맡습니다. 그래서 하드웨어 없이도 시퀀스 공백 집계, 짧은 버퍼 처리, 장치 오류 후 재연결을 시험할 수 있습니다. 장치를 소유한 스레드는 하나뿐이고, `reconnect()`는 그 스레드에 재개방을 요청하므로 대기 중인 장치가 닫히는 일이 없습니다. 장치가 없어도 수집기는 시작하며, 꽂히면 복구합니다.
+
+**실제 카메라로는 시험하지 못했습니다.** ioctl 순서는 커널 문서를 따랐지만 드라이버별 조정이 필요할 수 있습니다.
+
+### 15.7 분석 도구
+
+- `scripts/preview_mosaic.py`: 한 세그먼트의 전 채널을 격자 영상으로 합칩니다. 테스트 패턴의 흰 상자가 프레임 번호에 따라 움직이므로 동기화를 눈으로 확인할 수 있습니다(`samples/mosaic_frame.png`).
+- `scripts/align_sensors.py`: 세트마다 가장 가까운 센서 샘플을 붙입니다. 영상과 센서가 같은 시계를 쓰므로 오프셋 추정이 필요 없습니다.

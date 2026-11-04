@@ -19,6 +19,7 @@ std::string usage() {
   --sync-mode <mode>     fsync | freerun
   --segment <sec>        file split interval
   --bitrate <kbps>       H.264 bitrate per channel
+  --container <fmt>      h264 (raw, survives a crash) | mp4 (plays anywhere)
   --status-url <url>     status server base URL (e.g. http://localhost:8080)
   --no-status            disable HTTP status reporting
   --mqtt-host <host>     MQTT broker host
@@ -31,6 +32,31 @@ std::string usage() {
 )";
 }
 
+namespace {
+/// std::stod alone accepts "25abc" as 25.
+double parseDouble(const std::string& option, const std::string& text) {
+    try {
+        std::size_t used = 0;
+        const double value = std::stod(text, &used);
+        if (used == text.size()) return value;
+    } catch (const std::exception&) {
+        // Reported below with the option name.
+    }
+    throw std::invalid_argument(option + " expects a number, got '" + text + "'");
+}
+
+int parseInt(const std::string& option, const std::string& text) {
+    try {
+        std::size_t used = 0;
+        const int value = std::stoi(text, &used);
+        if (used == text.size()) return value;
+    } catch (const std::exception&) {
+        // Reported below with the option name.
+    }
+    throw std::invalid_argument(option + " expects an integer, got '" + text + "'");
+}
+}  // namespace
+
 CommandLineResult parseCommandLine(const std::vector<std::string>& args) {
     CommandLineResult result;
     try {
@@ -42,24 +68,25 @@ CommandLineResult parseCommandLine(const std::vector<std::string>& args) {
         using Setter = std::function<void(const std::string&)>;
         const std::map<std::string, Setter> withValue = {
             {"--config", [](const std::string&) {}},
-            {"--duration", [&](const std::string& s) { cfg.durationSec = std::stod(s); }},
+            {"--duration", [&](const std::string& s) { cfg.durationSec = parseDouble("--duration", s); }},
             {"--output", [&](const std::string& s) { cfg.outputDir = s; }},
             {"--device-id", [&](const std::string& s) { cfg.deviceId = s; }},
-            {"--channels", [&](const std::string& s) { cfg.video.channels = std::stoi(s); }},
+            {"--channels", [&](const std::string& s) { cfg.video.channels = parseInt("--channels", s); }},
             {"--resolution",
              [&](const std::string& s) {
                  const auto x = s.find('x');
                  if (x == std::string::npos) throw std::invalid_argument("--resolution expects WxH");
-                 cfg.video.width = std::stoi(s.substr(0, x));
-                 cfg.video.height = std::stoi(s.substr(x + 1));
+                 cfg.video.width = parseInt("--resolution", s.substr(0, x));
+                 cfg.video.height = parseInt("--resolution", s.substr(x + 1));
              }},
-            {"--fps", [&](const std::string& s) { cfg.video.fps = std::stod(s); }},
+            {"--fps", [&](const std::string& s) { cfg.video.fps = parseDouble("--fps", s); }},
             {"--sync-mode", [&](const std::string& s) { cfg.video.syncMode = parseSyncMode(s); }},
-            {"--segment", [&](const std::string& s) { cfg.video.segmentSeconds = std::stod(s); }},
-            {"--bitrate", [&](const std::string& s) { cfg.video.bitrateKbps = std::stoi(s); }},
+            {"--segment", [&](const std::string& s) { cfg.video.segmentSeconds = parseDouble("--segment", s); }},
+            {"--bitrate", [&](const std::string& s) { cfg.video.bitrateKbps = parseInt("--bitrate", s); }},
+            {"--container", [&](const std::string& s) { cfg.video.container = s; }},
             {"--status-url", [&](const std::string& s) { cfg.status.baseUrl = s; }},
             {"--mqtt-host", [&](const std::string& s) { cfg.mqtt.host = s; }},
-            {"--mqtt-port", [&](const std::string& s) { cfg.mqtt.port = std::stoi(s); }},
+            {"--mqtt-port", [&](const std::string& s) { cfg.mqtt.port = parseInt("--mqtt-port", s); }},
             {"--log-level", [&](const std::string& s) { cfg.logLevel = s; }},
         };
         const std::map<std::string, std::function<void()>> flags = {

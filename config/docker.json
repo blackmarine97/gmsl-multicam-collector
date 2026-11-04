@@ -3,5 +3,6 @@
   "deviceId": "gmsl-sim-01",
   "outputDir": "/data",
   "status": { "baseUrl": "http://status-server:8080", "intervalSec": 5 },
-  "mqtt": { "host": "mosquitto", "port": 1883 }
+  "mqtt": { "host": "mosquitto", "port": 1883 },
+  "metrics": { "enabled": true, "bindAddress": "0.0.0.0", "port": 9100 }
 }

@@ -6,6 +6,9 @@
 #
 # Optional:  docker compose --profile mock up status-mock
 #   Prism mock server generated from openapi.yaml (contract check without our server).
+#
+# Optional:  docker compose --profile monitoring up --build
+#   Prometheus http://localhost:9090  and  Grafana http://localhost:3000 (dashboard "GMSL Collector")
 services:
   mosquitto:
     image: eclipse-mosquitto:2.0.18
@@ -42,6 +45,10 @@ services:
 
   collector:
     build: .
+    # The bind mount below keeps the host's ownership, which the image's own
+    # user (uid 10001) could not write to. Create the directory first:
+    #   mkdir -p output-docker
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     depends_on:
       mosquitto: { condition: service_healthy }
       status-server: { condition: service_started }
@@ -49,6 +56,24 @@ services:
       - ./output-docker:/data
     stop_signal: SIGINT
     stop_grace_period: 15s
+
+  prometheus:
+    profiles: [monitoring]
+    image: prom/prometheus:v2.53.0
+    ports: ["9090:9090"]
+    volumes:
+      - ./docker/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+
+  grafana:
+    profiles: [monitoring]
+    image: grafana/grafana:11.1.0
+    ports: ["3000:3000"]
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    volumes:
+      - ./docker/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./docker/grafana/dashboards:/var/lib/grafana/dashboards:ro
 
 volumes:
   status-data:

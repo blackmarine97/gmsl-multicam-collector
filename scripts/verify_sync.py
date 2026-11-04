@@ -103,9 +103,14 @@ def main() -> int:
     frames_checked = 0
     per_channel_ts: dict[int, list[int]] = defaultdict(list)
     not_key = [seg["file"] for seg in segments if seg["starts_with_keyframe"] != "1"]
+    # Removed on purpose by the storage limit: gone, but not missing.
+    deleted_path = out / "deleted_segments.csv"
+    deleted = {row["file"] for row in read_csv(deleted_path)} if deleted_path.exists() else set()
     for seg in segments:
+        if seg["file"] in deleted:
+            continue
         ch, idx = int(seg["channel"]), int(seg["index"])
-        frames_csv = out / seg["file"].replace(".h264", ".frames.csv")
+        frames_csv = (out / seg["file"]).with_suffix(".frames.csv")
         if not frames_csv.exists():
             ts_mismatch += 1
             continue
@@ -119,7 +124,8 @@ def main() -> int:
     misaligned = [sid for sid, m in set_segment.items() if len(set(m.values())) > 1]
     if segments:
         checks.append(("frame files agree with sync log", ts_mismatch == 0,
-                       f"{frames_checked} frames cross-checked, {ts_mismatch} mismatches"))
+                       f"{frames_checked} frames cross-checked, {ts_mismatch} mismatches, "
+                       f"{len(deleted)} segment files removed by retention"))
         checks.append(("segments aligned across channels", not misaligned,
                        f"{len(set(int(x['index']) for x in segments))} segments x {len(channels)} ch, "
                        f"{len(misaligned)} sets split across segment boundaries"))

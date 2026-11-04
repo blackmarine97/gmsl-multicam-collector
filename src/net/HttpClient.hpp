@@ -19,11 +19,16 @@ public:
     virtual HttpResponse postJson(const std::string& path, const std::string& body) = 0;
 };
 
+struct HttpClientOptions {
+    std::string bearerToken;  // sent as "Authorization: Bearer ..." when not empty
+    std::string caFile;       // https only; empty = system trust store
+};
+
 /// cpp-httplib implementation (pimpl keeps httplib.h out of every other TU).
 class HttpLibClient final : public IHttpClient {
 public:
-    /// baseUrl like "http://status-server:8080"
-    HttpLibClient(const std::string& baseUrl, std::chrono::milliseconds timeout);
+    /// baseUrl like "http://status-server:8080" (https needs -DGMSL_ENABLE_TLS=ON)
+    HttpLibClient(const std::string& baseUrl, std::chrono::milliseconds timeout, const HttpClientOptions& options = {});
     ~HttpLibClient() override;
 
     HttpResponse postJson(const std::string& path, const std::string& body) override;

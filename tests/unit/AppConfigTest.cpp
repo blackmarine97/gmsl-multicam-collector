@@ -71,3 +71,43 @@ TEST(CommandLine, FlagsOverrideAndErrorsAreReported) {
     EXPECT_FALSE(parseCommandLine({"--fps"}).config);
     EXPECT_EQ(parseCommandLine({"--help"}).exitCode, 0);
 }
+
+TEST(CommandLine, RejectsNumbersWithTrailingGarbageAndNonFiniteValues) {
+    for (const std::vector<std::string>& args : std::vector<std::vector<std::string>>{
+             {"--fps", "25abc"},
+             {"--channels", "4x"},
+             {"--resolution", "1920x"},
+             {"--segment", "inf"},
+             {"--segment", "1e30"},
+             {"--duration", "inf"},
+             {"--device-id", "my dev"},
+             {"--log-level", "bogus"},
+         }) {
+        const auto r = parseCommandLine(args);
+        EXPECT_FALSE(r.config) << args[0] << ' ' << args[1];
+        EXPECT_EQ(r.exitCode, 2);
+    }
+}
+
+TEST(AppConfig, RejectsBadValuesFromConfigFiles) {
+    auto rejected = [](const char* text) {
+        try {
+            AppConfig::fromJson(nlohmann::json::parse(text)).validate();
+            return false;
+        } catch (const std::exception&) {
+            return true;
+        }
+    };
+    EXPECT_TRUE(rejected(R"({"vidoe":{"fps":20}})")) << "misspelled section";
+    EXPECT_TRUE(rejected(R"({"video":{"fsp":20}})")) << "misspelled key";
+    EXPECT_TRUE(rejected(R"({"video":{"channels":3.9}})")) << "fractional integer";
+    EXPECT_TRUE(rejected(R"({"video":{"captureQueue":-1}})")) << "would wrap to a huge size_t";
+    EXPECT_TRUE(rejected(R"({"video":{"captureQueue":100000}})"));
+    EXPECT_TRUE(rejected(R"({"video":"fast"})")) << "section of the wrong type";
+    EXPECT_TRUE(rejected(R"({"mqtt":{"keepAliveSec":-5}})"));
+    EXPECT_TRUE(rejected(R"({"mqtt":{"keepAliveSec":70000}})"));
+    EXPECT_TRUE(rejected(R"({"status":{"timeoutMs":-1}})"));
+    EXPECT_TRUE(rejected(R"({"simulation":{"jitterStdUs":-5}})"));
+    EXPECT_TRUE(rejected(R"({"sensors":{"accelerometerHz":100000}})"));
+    EXPECT_FALSE(rejected(R"({"video":{"channels":3},"mqtt":{"keepAliveSec":0}})"));
+}

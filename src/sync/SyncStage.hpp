@@ -54,6 +54,7 @@ public:
 
 private:
     void run();
+    void accept(VideoFrame frame);
     void dispatch(const std::vector<SyncedFrameSet>& sets);
 
     const IClock& clock_;

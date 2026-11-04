@@ -5,12 +5,14 @@
 #include <vector>
 
 #include "app/RecordingController.hpp"
+#include "capture/ChannelSupervisor.hpp"
 #include "capture/ICameraSource.hpp"
 #include "net/MqttClient.hpp"
 #include "net/MqttControlChannel.hpp"
 #include "net/StatusReporter.hpp"
 #include "sensor/SensorRecorder.hpp"
 #include "storage/ChannelRecorder.hpp"
+#include "storage/SegmentRetention.hpp"
 #include "sync/SyncMonitor.hpp"
 #include "sync/SyncStage.hpp"
 
@@ -35,18 +37,25 @@ public:
         SensorSnapshotCache* sensors{nullptr};       // optional
         mqtt::Client* mqttClient{nullptr};            // optional
         MqttControlChannel* controlChannel{nullptr};  // optional
+        ChannelSupervisor* supervisor{nullptr};       // optional
+        SegmentRetention* retention{nullptr};         // optional
     };
 
     explicit StatusAggregator(Sources sources);
     nlohmann::json collectStatus() override;
 
 private:
+    static constexpr double kMinRateWindowSec = 0.5;
+
     Sources s_;
     const TimestampNs startedAt_;
     std::mutex mutex_;
     TimestampNs lastAt_;
+    bool ratesValid_{false};
     std::vector<std::uint64_t> lastFrames_;
     std::vector<std::uint64_t> lastBytes_;
+    std::vector<double> lastFps_;
+    std::vector<double> lastKbps_;
 };
 
 nlohmann::json toJson(const SyncReport& report);

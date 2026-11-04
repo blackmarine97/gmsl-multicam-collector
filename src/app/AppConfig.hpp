@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -28,6 +29,10 @@ struct VideoConfig {
     int encoderThreads{0};
     std::size_t captureQueue{64};
     std::size_t encoderQueue{30};
+    std::string container{"h264"};  // h264 | mp4
+    std::string backend{"simulated"};  // simulated | v4l2
+    std::vector<std::string> v4l2Devices;  // one per channel, when backend is v4l2
+    std::string v4l2PixelFormat{"uyvy"};   // uyvy | yuyv | nv12
 };
 
 struct SimulationConfig {
@@ -58,6 +63,22 @@ struct StatusConfig {
     std::string baseUrl{"http://localhost:8080"};
     double intervalSec{5.0};
     int timeoutMs{2000};
+    std::string authToken;  // sent as a bearer token when not empty
+    std::string caFile;     // https only; empty = system trust store
+};
+
+struct MqttTlsConfig {
+    bool enabled{false};
+    std::string caFile;    // empty = system trust store
+    std::string certFile;  // client certificate (optional)
+    std::string keyFile;
+    bool verifyPeer{true};
+};
+
+struct MetricsConfig {
+    bool enabled{false};
+    std::string bindAddress{"127.0.0.1"};
+    int port{9100};  // 0 = any free port
 };
 
 struct MqttConfig {
@@ -67,6 +88,19 @@ struct MqttConfig {
     int keepAliveSec{30};
     std::string username;
     std::string password;
+    MqttTlsConfig tls;
+};
+
+struct HealthConfig {
+    bool enabled{true};
+    double stallTimeoutMs{500.0};
+    double reconnectMinMs{200.0};
+    double reconnectMaxMs{1000.0};
+};
+
+struct StorageConfig {
+    std::uint64_t maxTotalMB{0};  // 0 = unlimited
+    std::uint64_t minFreeMB{0};   // 0 = do not check
 };
 
 /// Whole application configuration. Every field has a default, so a config
@@ -82,6 +116,9 @@ struct AppConfig {
     SensorConfig sensors;
     StatusConfig status;
     MqttConfig mqtt;
+    HealthConfig health;
+    StorageConfig storage;
+    MetricsConfig metrics;
 
     static AppConfig fromJson(const nlohmann::json& j);
     static AppConfig loadFile(const std::filesystem::path& path);

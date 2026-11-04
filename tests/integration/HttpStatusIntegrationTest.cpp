@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <thread>
 
@@ -98,6 +99,24 @@ TEST(HttpStatusIntegration, ApplicationReportsStatusMatchingSchema) {
     EXPECT_LE(s["sync"]["maxSkewUs"].get<int>(), 2000);
     EXPECT_EQ(s["sensors"].size(), 3u);
     EXPECT_EQ(bodies.back()["state"], "idle");
+}
+
+/// Regression: the summary is written right after the final report, and a rate
+/// computed over those few milliseconds always read as 0.
+TEST(HttpStatusIntegration, RunSummaryKeepsMeasuredRates) {
+    StatusServer server;
+    AppConfig cfg = config("gmsl_http_summary_it", "http://127.0.0.1:" + std::to_string(server.port()));
+    {
+        Application app(cfg);
+        app.start();
+        std::this_thread::sleep_for(1300ms);
+        app.stop();
+    }
+    std::ifstream in(std::filesystem::path(cfg.outputDir) / "run_summary.json");
+    const auto summary = nlohmann::json::parse(in);
+    const auto& ch0 = summary["video"]["channels"][0];
+    EXPECT_GT(ch0["fps"].get<double>(), 20.0);
+    EXPECT_GT(ch0["bitrateKbps"].get<double>(), 0.0);
 }
 
 TEST(HttpStatusIntegration, UnreachableServerDoesNotDisturbCapture) {

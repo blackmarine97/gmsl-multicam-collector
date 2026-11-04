@@ -64,12 +64,21 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "401":
+          description: The server requires a bearer token and it is missing or wrong
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "409":
           description: deviceId in body does not match the path
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+      security:
+        - {}
+        - bearerAuth: []
   /api/v1/devices/{deviceId}/status/latest:
     parameters:
       - $ref: "#/components/parameters/DeviceId"
@@ -116,6 +125,11 @@ components:
       schema:
         type: string
         pattern: "^[A-Za-z0-9._-]{1,64}$"
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Required on reports only when the server runs with --auth-token.
   schemas:
     DeviceSummary:
       type: object
@@ -169,6 +183,13 @@ components:
             mqttConnected: { type: boolean }
             commandsReceived: { type: integer }
             commandsRejected: { type: integer }
+        storage:
+          type: object
+          properties:
+            retentionEnabled: { type: boolean }
+            retainedBytes: { type: integer }
+            segmentsDeleted: { type: integer, description: segment indices removed by the storage limit }
+            bytesDeleted: { type: integer }
     ChannelStatus:
       type: object
       required: [channel, fps]
@@ -185,6 +206,15 @@ components:
         encoderQueueDepth: { type: integer }
         segmentsClosed: { type: integer }
         errors: { type: integer }
+        health:
+          type: object
+          description: Present while channel supervision is enabled.
+          properties:
+            state: { type: string, enum: [starting, healthy, down] }
+            stallEvents: { type: integer }
+            reconnectAttempts: { type: integer }
+            recoveries: { type: integer }
+            totalDowntimeMs: { type: number, description: closed outages only }
     SyncStatus:
       type: object
       required: [thresholdUs, sets, completeSets, maxSkewUs]
@@ -200,6 +230,14 @@ components:
         p99SkewUs: { type: integer }
         maxSkewUs: { type: integer }
         missingFramesPerChannel: { type: array, items: { type: integer } }
+        skewHistogramUs:
+          type: array
+          description: Cumulative counts of complete sets, for dashboards.
+          items:
+            type: object
+            properties:
+              le: { type: integer, description: upper bound in microseconds }
+              count: { type: integer }
         lateFrames: { type: integer }
         inputDropped: { type: integer }
         queueDepth: { type: integer }

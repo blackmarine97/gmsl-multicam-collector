@@ -6,14 +6,16 @@
 #include <optional>
 #include <string>
 
+#include "net/ByteStream.hpp"
+
 namespace gmsl::net {
 
 /// RAII POSIX TCP socket (move-only).
-class TcpSocket {
+class TcpSocket final : public IByteStream {
 public:
     TcpSocket() = default;
     explicit TcpSocket(int fd) : fd_(fd) {}
-    ~TcpSocket();
+    ~TcpSocket() override;
     TcpSocket(TcpSocket&& other) noexcept;
     TcpSocket& operator=(TcpSocket&& other) noexcept;
     TcpSocket(const TcpSocket&) = delete;
@@ -22,20 +24,13 @@ public:
     /// Throws std::runtime_error on failure.
     static TcpSocket connect(const std::string& host, std::uint16_t port, std::chrono::milliseconds timeout);
 
-    bool valid() const { return fd_ >= 0; }
-    /// Sends everything or throws.
-    void sendAll(const std::uint8_t* data, std::size_t size);
-
-    enum class RecvStatus { Data, Timeout, Closed, Error };
-    struct RecvResult {
-        RecvStatus status;
-        std::size_t bytes;
-    };
-    RecvResult receive(std::uint8_t* buffer, std::size_t capacity, std::chrono::milliseconds timeout);
-
-    /// Unblocks a receive() in another thread (it then returns Closed).
-    void shutdown();
-    void close();
+    bool valid() const override { return fd_ >= 0; }
+    void sendAll(const std::uint8_t* data, std::size_t size) override;
+    RecvResult receive(std::uint8_t* buffer, std::size_t capacity, std::chrono::milliseconds timeout) override;
+    void shutdown() override;
+    void close() override;
+    /// For layering TLS on top of the connection.
+    int fd() const { return fd_; }
 
 private:
     int fd_{-1};

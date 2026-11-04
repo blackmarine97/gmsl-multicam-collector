@@ -1,0 +1,27 @@
+Sync verification: out
+  channels: [0, 1, 2, 3]   sets: 361   complete: 271   partial: 90
+  skew (complete sets): mean 334.3 us  p50 309.3  p95 616.3  p99 693.8  max 729.5 us
+  skew histogram:
+        0-250  us     92  ###########################
+      250-500  us    138  ########################################
+      500-750  us     41  ############
+      750-1000 us      0  
+     1000-1250 us      0  
+     1250-1500 us      0  
+     1500-1750 us      0  
+     1750-2000 us      0  
+      >=2000us       0  
+  ch0: period median 33.331 ms (30.0 fps), jitter sd 0.236 ms
+  ch1: period median 33.348 ms (29.99 fps), jitter sd 0.21 ms
+  ch2: period median 33.335 ms (30.0 fps), jitter sd 0.215 ms
+  ch3: period median 33.339 ms (29.99 fps), jitter sd 0.225 ms
+
+  [PASS] complete sets within 2.0 ms: 271/271 in spec, max 729.5 us
+  [PASS] complete-set ratio >= 70%: 271/361 = 75.07% (partial sets = frames lost on a link)
+  [PASS] logged skew == recomputed skew: 0 mismatches
+  [PASS] frame files agree with sync log: 1354 frames cross-checked, 0 mismatches, 0 segment files removed by retention
+  [PASS] segments aligned across channels: 3 segments x 4 ch, 0 sets split across segment boundaries
+  [PASS] every segment starts with a keyframe: 0 bad: []
+  [PASS] per-channel frame rate in 20..30 fps: ch0=30.0, ch1=29.99, ch2=30.0, ch3=29.99
+
+RESULT: PASS

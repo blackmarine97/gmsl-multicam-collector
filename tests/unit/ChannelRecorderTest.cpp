@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <filesystem>
+#include <fstream>
 #include <mutex>
 
 #include "codec/X264Encoder.hpp"
@@ -149,5 +150,45 @@ TEST(ChannelRecorder, RealEncoderSegmentsAreIndependentlyDecodable) {
         EXPECT_EQ(*firstSlice, 5) << name;
     }
     EXPECT_FALSE(std::filesystem::exists(dir / "ch2/ch2_seg000000.h264.part"));
+    std::filesystem::remove_all(dir);
+}
+
+/// Regression: after an encode error the same segment index was re-opened and the
+/// frames saved before the failure were overwritten.
+TEST(ChannelRecorder, EncodeFailureKeepsFramesAlreadySaved) {
+    struct FailsOnce final : IVideoEncoder {
+        int count{0};
+        bool isOpenFlag{false};
+        void open(const EncoderSettings&) override { isOpenFlag = true; }
+        std::vector<EncodedPacket> encode(const VideoFrame& f, bool) override {
+            if (++count == 3) throw std::runtime_error("injected");
+            return {EncodedPacket{{0, 0, 1, 0x65}, f.captureTsNs / kNsPerUs, true}};
+        }
+        std::vector<EncodedPacket> flush() override {
+            isOpenFlag = false;
+            return {};
+        }
+        bool isOpen() const override { return isOpenFlag; }
+    };
+
+    const auto dir = std::filesystem::temp_directory_path() / "gmsl_recorder_failure_test";
+    std::filesystem::remove_all(dir);
+    auto manifest = std::make_shared<SegmentManifest>(dir / "segments.csv");
+    {
+        ChannelRecorder rec(0, std::make_unique<FailsOnce>(), EncoderSettings{},
+                            std::make_unique<H264SegmentFileWriter>(dir, manifest), 8);
+        rec.start();
+        for (std::uint64_t i = 0; i < 6; ++i) rec.submit(frameJob(i, 0));
+        rec.stop();
+        EXPECT_EQ(rec.stats().errors, 1u);
+    }
+    auto countFrames = [](const std::filesystem::path& p) {
+        std::ifstream in(p);
+        int lines = -1;  // header
+        for (std::string line; std::getline(in, line);) ++lines;
+        return lines;
+    };
+    EXPECT_EQ(countFrames(dir / "ch0/ch0_seg000000.frames.csv"), 2) << "frames before the failure survive";
+    EXPECT_EQ(countFrames(dir / "ch0/ch0_seg000000_r1.frames.csv"), 3) << "recovery goes to a new file";
     std::filesystem::remove_all(dir);
 }

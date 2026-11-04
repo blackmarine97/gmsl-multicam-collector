@@ -19,7 +19,7 @@ Sync verification: /home/bae/demo
   [PASS] complete sets within 2.0 ms: 899/899 in spec, max 783.2 us
   [PASS] complete-set ratio >= 95%: 899/901 = 99.78% (partial sets = frames lost on a link)
   [PASS] logged skew == recomputed skew: 0 mismatches
-  [PASS] frame files agree with sync log: 3602 frames cross-checked, 0 mismatches
+  [PASS] frame files agree with sync log: 3602 frames cross-checked, 0 mismatches, 0 segment files removed by retention
   [PASS] segments aligned across channels: 3 segments x 4 ch, 0 sets split across segment boundaries
   [PASS] every segment starts with a keyframe: 0 bad: []
   [PASS] per-channel frame rate in 20..30 fps: ch0=30.0, ch1=29.99, ch2=30.0, ch3=30.0

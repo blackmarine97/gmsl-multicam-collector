@@ -51,13 +51,38 @@
     "enabled": true,
     "baseUrl": "http://localhost:8080",
     "intervalSec": 5,
-    "timeoutMs": 2000
+    "timeoutMs": 2000,
+    "authToken": "",
+    "caFile": ""
   },
 
   "mqtt": {
     "enabled": true,
     "host": "localhost",
     "port": 1883,
-    "keepAliveSec": 30
+    "keepAliveSec": 30,
+    // Needs a build with -DGMSL_ENABLE_TLS=ON.
+    "tls": { "enabled": false, "caFile": "", "certFile": "", "keyFile": "", "verifyPeer": true }
+  },
+
+  // Detects channels that stopped delivering and reconnects them.
+  "health": {
+    "enabled": true,
+    "stallTimeoutMs": 500,
+    "reconnectMinMs": 200,
+    "reconnectMaxMs": 1000
+  },
+
+  // 0 = no limit. Oldest segments are deleted on all channels at once.
+  "storage": {
+    "maxTotalMB": 0,
+    "minFreeMB": 0
+  },
+
+  // Prometheus endpoint: GET /metrics
+  "metrics": {
+    "enabled": false,
+    "bindAddress": "127.0.0.1",
+    "port": 9100
   }
 }

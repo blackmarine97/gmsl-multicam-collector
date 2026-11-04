@@ -12,7 +12,13 @@ SensorRecorder::SensorRecorder(std::filesystem::path root, TimestampNs segmentDu
 
 SensorRecorder::~SensorRecorder() { stop(); }
 
-void SensorRecorder::onSample(const SensorSample& sample) { queue_.push(sample); }
+void SensorRecorder::onSample(const SensorSample& sample) {
+    if (recording_.load()) queue_.push(sample);
+}
+
+void SensorRecorder::setRecording(bool enabled) {
+    if (recording_.exchange(enabled) && !enabled) queue_.push(SensorSample{});  // close marker
+}
 
 void SensorRecorder::start() {
     if (thread_.joinable()) return;
@@ -30,12 +36,23 @@ void SensorRecorder::setSegmentDuration(TimestampNs duration) { segmentDuration_
 void SensorRecorder::run() {
     while (auto sample = queue_.pop()) {
         try {
-            write(*sample);
+            if (sample->descriptor) {
+                write(*sample);
+            } else {
+                closeFiles();
+            }
         } catch (const std::exception& e) {
             LOG_ERROR("sensor", "write failed: " << e.what());
         }
     }
     files_.clear();  // closes and flushes all files
+}
+
+void SensorRecorder::closeFiles() {
+    for (auto& [id, file] : files_) {
+        file.out.close();
+        file.scheduler.reset();  // next sample starts a new file; indices never repeat
+    }
 }
 
 void SensorRecorder::write(const SensorSample& sample) {

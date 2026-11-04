@@ -34,9 +34,9 @@ struct RecorderStats {
 /// Consumer for one channel: encode + write. One thread per channel because an
 /// H.264 stream is inherently sequential and channels are independent.
 ///
-/// The input queue BLOCKS when full (lossless after the sync stage). Real-time
-/// loss is accounted for in exactly one place, the capture->sync queue, which
-/// keeps drop statistics honest and segments of all channels frame-aligned.
+/// The input queue BLOCKS when full, so nothing is lost after the sync stage and
+/// segments of all channels stay frame-aligned. Overload therefore surfaces
+/// upstream as capture-queue drops (see SyncStageStats::inputDropped).
 class ChannelRecorder {
 public:
     ChannelRecorder(int channel, std::unique_ptr<IVideoEncoder> encoder, EncoderSettings settings,
@@ -59,6 +59,7 @@ private:
     void run();
     void handleFrame(const EncodeJob& job);
     void finishSegment();
+    void abandonSegment();
     void writePackets(const std::vector<EncodedPacket>& packets);
 
     const int channel_;

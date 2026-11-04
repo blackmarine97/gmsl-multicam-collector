@@ -14,11 +14,14 @@ SegmentManifest::SegmentManifest(const std::filesystem::path& file) {
 }
 
 void SegmentManifest::append(const SegmentEntry& e) {
-    std::lock_guard lock(mutex_);
-    out_ << e.channel << ',' << e.index << ',' << e.file << ',' << e.frames << ',' << e.bytes << ','
-         << e.firstCaptureTsNs << ',' << e.lastCaptureTsNs << ',' << e.firstSetId << ',' << e.lastSetId << ','
-         << (e.startsWithKeyframe ? 1 : 0) << '\n';
-    out_.flush();  // a crash must not lose the index of already-closed files
+    {
+        std::lock_guard lock(mutex_);
+        out_ << e.channel << ',' << e.index << ',' << e.file << ',' << e.frames << ',' << e.bytes << ','
+             << e.firstCaptureTsNs << ',' << e.lastCaptureTsNs << ',' << e.firstSetId << ',' << e.lastSetId << ','
+             << (e.startsWithKeyframe ? 1 : 0) << '\n';
+        out_.flush();  // a crash must not lose the index of already-closed files
+    }
+    if (onAppend_) onAppend_(e);
 }
 
 }  // namespace gmsl

@@ -7,10 +7,13 @@
 #include "app/AppConfig.hpp"
 #include "app/RecordingController.hpp"
 #include "app/StatusAggregator.hpp"
+#include "capture/ChannelSupervisor.hpp"
 #include "capture/FsyncTriggerGenerator.hpp"
-#include "capture/SimulatedGmslCamera.hpp"
+#include "capture/ICameraSource.hpp"
 #include "control/ControlCommand.hpp"
+#include "control/FaultCommands.hpp"
 #include "net/HttpClient.hpp"
+#include "net/MetricsServer.hpp"
 #include "net/MqttClient.hpp"
 #include "net/MqttControlChannel.hpp"
 #include "net/StatusReporter.hpp"
@@ -19,6 +22,7 @@
 #include "storage/ChannelRecorder.hpp"
 #include "storage/RecordingDispatcher.hpp"
 #include "storage/SegmentManifest.hpp"
+#include "storage/SegmentRetention.hpp"
 #include "storage/SegmentScheduler.hpp"
 #include "sync/SyncCsvLogger.hpp"
 #include "sync/SyncMonitor.hpp"
@@ -35,6 +39,7 @@ namespace gmsl {
 ///   SensorSampler -> {SensorRecorder, SensorSnapshotCache}
 ///   StatusReporter (HTTP)  <- StatusAggregator
 ///   MqttClient -> MqttControlChannel -> CommandDispatcher -> RecordingController
+///   ChannelSupervisor -> Camera[0..N).reconnect() when a channel stops delivering
 class Application {
 public:
     explicit Application(AppConfig config);
@@ -45,13 +50,22 @@ public:
     void start();
     void stop();
 
-    /// start(), wait for durationSec or `stopRequested`, stop(). Returns exit code.
+    static constexpr int kExitRecordingErrors = 3;
+
+    /// start(), wait for durationSec or `stopRequested`, stop().
+    /// Returns 0, or kExitRecordingErrors if any video could not be encoded or saved.
     int run(const std::atomic<bool>& stopRequested);
 
     const AppConfig& config() const { return config_; }
     IRecordingControl& control() { return *controller_; }
     SyncReport syncReport() const { return syncMonitor_->snapshot(); }
     nlohmann::json status() { return aggregator_->collectStatus(); }
+    /// Null when health supervision is disabled.
+    ChannelSupervisor* supervisor() { return supervisor_.get(); }
+    /// Null on real hardware (backend v4l2).
+    IFaultControl* faults() { return faults_.get(); }
+    /// Null when metrics are disabled.
+    MetricsServer* metrics() { return metrics_.get(); }
 
 private:
     void build();
@@ -64,9 +78,12 @@ private:
 
     std::shared_ptr<FrameBufferPool> pool_;
     std::unique_ptr<FsyncTriggerGenerator> trigger_;
-    std::vector<std::unique_ptr<SimulatedGmslCamera>> cameras_;
+    std::vector<std::unique_ptr<ICameraSource>> cameras_;
+    std::unique_ptr<ChannelSupervisor> supervisor_;
+    std::unique_ptr<IFaultControl> faults_;
 
     std::unique_ptr<SegmentScheduler> scheduler_;
+    std::unique_ptr<SegmentRetention> retention_;  // declared before the manifest that calls it
     std::shared_ptr<SegmentManifest> manifest_;
     std::vector<std::unique_ptr<ChannelRecorder>> recorders_;
     std::unique_ptr<RecordingDispatcher> dispatcher_;
@@ -87,6 +104,7 @@ private:
     std::unique_ptr<StatusAggregator> aggregator_;
     std::unique_ptr<IHttpClient> httpClient_;
     std::unique_ptr<StatusReporter> reporter_;
+    std::unique_ptr<MetricsServer> metrics_;
 };
 
 }  // namespace gmsl

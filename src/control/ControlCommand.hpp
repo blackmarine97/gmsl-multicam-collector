@@ -37,6 +37,9 @@ std::variant<ControlCommand, std::string> parseControlCommand(std::string_view p
 /// {"id":..., "command":..., "ok":..., "message":..., "data":...}
 nlohmann::json toAckJson(const ControlCommand& cmd, const CommandResult& result);
 
+/// Serialized ack. Never throws, whatever bytes the rejected payload contained.
+std::string toAckPayload(const ControlCommand& cmd, const CommandResult& result);
+
 /// One command = one handler class (Open/Closed: new commands are added by
 /// registering a handler, not by editing a switch statement).
 class ICommandHandler {

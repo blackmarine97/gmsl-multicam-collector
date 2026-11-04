@@ -10,9 +10,11 @@ Storage: in-memory ring buffer per device + append-only JSONL file
 from __future__ import annotations
 
 import argparse
+import hmac
 import json
 import os
 import re
+import ssl
 import threading
 from collections import deque
 from datetime import datetime, timezone
@@ -90,7 +92,7 @@ class StatusStore:
             return sorted(self._meta.values(), key=lambda m: m["deviceId"])
 
 
-def make_handler(store: StatusStore, quiet: bool):
+def make_handler(store: StatusStore, quiet: bool, auth_token: str | None):
     class Handler(BaseHTTPRequestHandler):
         server_version = "gmsl-status/1.0"
         protocol_version = "HTTP/1.1"  # keep-alive, matches the C++ client
@@ -104,11 +106,19 @@ def make_handler(store: StatusStore, quiet: bool):
             self.send_response(code)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
+            if self.close_connection:
+                self.send_header("Connection", "close")
             self.end_headers()
             self.wfile.write(body)
 
         def _error(self, code: int, message: str) -> None:
             self._send(code, {"error": message})
+
+        def _reject_unread_body(self, code: int, message: str) -> None:
+            """Error reply when the request body was not consumed: on a keep-alive
+            connection those bytes would be parsed as the next request."""
+            self.close_connection = True
+            self._error(code, message)
 
         def do_GET(self):  # noqa: N802
             url = urlparse(self.path)
@@ -133,10 +143,18 @@ def make_handler(store: StatusStore, quiet: bool):
         def do_POST(self):  # noqa: N802
             m = ROUTE_STATUS.match(urlparse(self.path).path)
             if not m:
-                return self._error(404, "not found")
-            length = int(self.headers.get("Content-Length") or 0)
+                return self._reject_unread_body(404, "not found")
+            # Reports change server state, so only they need the token; reads stay open.
+            if auth_token:
+                supplied = self.headers.get("Authorization", "")
+                if not hmac.compare_digest(supplied.encode(), f"Bearer {auth_token}".encode()):
+                    return self._reject_unread_body(401, "missing or invalid bearer token")
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                return self._reject_unread_body(400, "invalid Content-Length")
             if length <= 0 or length > MAX_BODY_BYTES:
-                return self._error(400, "missing or oversized body")
+                return self._reject_unread_body(400, "missing or oversized body")
             try:
                 body = json.loads(self.rfile.read(length))
             except (json.JSONDecodeError, UnicodeDecodeError):
@@ -151,8 +169,14 @@ def make_handler(store: StatusStore, quiet: bool):
     return Handler
 
 
-def make_server(host: str, port: int, data_dir: Path | None, quiet: bool = False) -> ThreadingHTTPServer:
-    return ThreadingHTTPServer((host, port), make_handler(StatusStore(data_dir), quiet))
+def make_server(host: str, port: int, data_dir: Path | None, quiet: bool = False, auth_token: str | None = None,
+                tls_cert: str | None = None, tls_key: str | None = None) -> ThreadingHTTPServer:
+    server = ThreadingHTTPServer((host, port), make_handler(StatusStore(data_dir), quiet, auth_token))
+    if tls_cert:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(tls_cert, tls_key)
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+    return server
 
 
 def main() -> None:
@@ -161,9 +185,15 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=int(os.environ.get("STATUS_PORT", "8080")))
     parser.add_argument("--data-dir", default=os.environ.get("STATUS_DATA_DIR", "./status-data"))
     parser.add_argument("--quiet", action="store_true")
+    parser.add_argument("--auth-token", default=os.environ.get("STATUS_AUTH_TOKEN"), help="require this bearer token on reports")
+    parser.add_argument("--tls-cert", default=os.environ.get("STATUS_TLS_CERT"), help="serve HTTPS with this certificate")
+    parser.add_argument("--tls-key", default=os.environ.get("STATUS_TLS_KEY"))
     args = parser.parse_args()
-    server = make_server(args.host, args.port, Path(args.data_dir) if args.data_dir else None, args.quiet)
-    print(f"status server listening on http://{args.host}:{args.port} (data: {args.data_dir})", flush=True)
+    server = make_server(args.host, args.port, Path(args.data_dir) if args.data_dir else None, args.quiet,
+                         args.auth_token, args.tls_cert, args.tls_key)
+    scheme = "https" if args.tls_cert else "http"
+    print(f"status server listening on {scheme}://{args.host}:{args.port} (data: {args.data_dir}, "
+          f"auth: {'on' if args.auth_token else 'off'})", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

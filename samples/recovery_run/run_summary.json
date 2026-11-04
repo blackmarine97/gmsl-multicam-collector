@@ -1,0 +1,280 @@
+{
+  "config": {
+    "deviceId": "gmsl-sim-01",
+    "durationSec": 12.0,
+    "health": {
+      "enabled": true,
+      "reconnectMaxMs": 1000.0,
+      "reconnectMinMs": 200.0,
+      "stallTimeoutMs": 500.0
+    },
+    "logLevel": "warn",
+    "metrics": {
+      "bindAddress": "127.0.0.1",
+      "enabled": false,
+      "port": 9100
+    },
+    "mqtt": {
+      "enabled": true,
+      "host": "127.0.0.1",
+      "keepAliveSec": 30,
+      "password": "",
+      "port": 18830,
+      "tls": {
+        "caFile": "",
+        "certFile": "",
+        "enabled": false,
+        "keyFile": "",
+        "verifyPeer": true
+      },
+      "username": ""
+    },
+    "outputDir": "out",
+    "sensors": {
+      "accelerometerHz": 100.0,
+      "enabled": true,
+      "humidityHz": 1.0,
+      "temperatureHz": 1.0
+    },
+    "simulation": {
+      "dropProbability": 0.0005,
+      "freeRunPpm": 50.0,
+      "jitterStdUs": 150.0,
+      "latencyMaxMs": 15.0,
+      "latencyMinMs": 3.0,
+      "maxSensorOffsetUs": 300.0,
+      "seed": 42
+    },
+    "status": {
+      "authToken": "",
+      "baseUrl": "http://localhost:8080",
+      "caFile": "",
+      "enabled": false,
+      "intervalSec": 5.0,
+      "timeoutMs": 2000
+    },
+    "storage": {
+      "maxTotalMB": 0,
+      "minFreeMB": 0
+    },
+    "sync": {
+      "matchWindowMs": 10.0,
+      "maxSkewMs": 2.0,
+      "maxWaitMs": 100.0
+    },
+    "video": {
+      "backend": "simulated",
+      "bitrateKbps": 4000,
+      "captureQueue": 64,
+      "channels": 4,
+      "container": "h264",
+      "encoderQueue": 30,
+      "encoderThreads": 0,
+      "fps": 30.0,
+      "height": 1080,
+      "keyintSeconds": 1.0,
+      "maxFps": 30.0,
+      "minFps": 20.0,
+      "preset": "ultrafast",
+      "profile": "high",
+      "segmentSeconds": 4.0,
+      "syncMode": "fsync",
+      "tune": "zerolatency",
+      "v4l2Devices": [],
+      "v4l2PixelFormat": "uyvy",
+      "width": 1920
+    }
+  },
+  "control": {
+    "commandsReceived": 1,
+    "commandsRejected": 0,
+    "mqttConnected": false,
+    "mqttEnabled": true
+  },
+  "deviceId": "gmsl-sim-01",
+  "sensors": [
+    {
+      "id": "humidity0",
+      "timestampNs": 84642002293,
+      "type": "humidity",
+      "unit": "%RH",
+      "values": {
+        "value": 45.6615
+      }
+    },
+    {
+      "id": "imu0",
+      "timestampNs": 84682020925,
+      "type": "acceleration",
+      "unit": "m/s^2",
+      "values": {
+        "x": -0.0227,
+        "y": 0.0041,
+        "z": 9.8097
+      }
+    },
+    {
+      "id": "temp0",
+      "timestampNs": 84641986533,
+      "type": "temperature",
+      "unit": "degC",
+      "values": {
+        "value": 25.1276
+      }
+    }
+  ],
+  "state": "idle",
+  "storage": {
+    "retentionEnabled": false
+  },
+  "sync": {
+    "completeSets": 271,
+    "inSpecRatio": 1.0,
+    "inputDropped": 0,
+    "lateFrames": 0,
+    "maxSkewUs": 729,
+    "meanSkewUs": 333.8,
+    "missingFramesPerChannel": [
+      0,
+      88,
+      2,
+      0
+    ],
+    "outOfSpecSets": 0,
+    "p50SkewUs": 310,
+    "p99SkewUs": 700,
+    "partialSets": 90,
+    "queueDepth": 0,
+    "sets": 361,
+    "skewHistogramUs": [
+      {
+        "count": 92,
+        "le": 250
+      },
+      {
+        "count": 230,
+        "le": 500
+      },
+      {
+        "count": 271,
+        "le": 750
+      },
+      {
+        "count": 271,
+        "le": 1000
+      },
+      {
+        "count": 271,
+        "le": 1500
+      },
+      {
+        "count": 271,
+        "le": 2000
+      },
+      {
+        "count": 271,
+        "le": 5000
+      },
+      {
+        "count": 271,
+        "le": 10000
+      }
+    ],
+    "thresholdUs": 2000
+  },
+  "timestamp": "2026-11-04T14:09:50.749Z",
+  "uptimeSec": 12.04,
+  "video": {
+    "channels": [
+      {
+        "avgEncodeMs": 6.38,
+        "bitrateKbps": 478.0,
+        "bytesWritten": 720370,
+        "channel": 0,
+        "encoderQueueDepth": 0,
+        "errors": 0,
+        "fps": 29.97,
+        "framesDelivered": 361,
+        "framesEncoded": 361,
+        "framesLost": 0,
+        "health": {
+          "reconnectAttempts": 0,
+          "recoveries": 0,
+          "stallEvents": 0,
+          "state": "healthy",
+          "totalDowntimeMs": 0.0
+        },
+        "segmentsClosed": 3,
+        "triggersMissed": 0
+      },
+      {
+        "avgEncodeMs": 6.44,
+        "bitrateKbps": 365.0,
+        "bytesWritten": 549915,
+        "channel": 1,
+        "encoderQueueDepth": 0,
+        "errors": 0,
+        "fps": 22.67,
+        "framesDelivered": 273,
+        "framesEncoded": 273,
+        "framesLost": 88,
+        "health": {
+          "reconnectAttempts": 5,
+          "recoveries": 1,
+          "stallEvents": 1,
+          "state": "healthy",
+          "totalDowntimeMs": 2966.0
+        },
+        "segmentsClosed": 3,
+        "triggersMissed": 0
+      },
+      {
+        "avgEncodeMs": 6.31,
+        "bitrateKbps": 443.0,
+        "bytesWritten": 666746,
+        "channel": 2,
+        "encoderQueueDepth": 0,
+        "errors": 0,
+        "fps": 29.81,
+        "framesDelivered": 359,
+        "framesEncoded": 359,
+        "framesLost": 2,
+        "health": {
+          "reconnectAttempts": 0,
+          "recoveries": 0,
+          "stallEvents": 0,
+          "state": "healthy",
+          "totalDowntimeMs": 0.0
+        },
+        "segmentsClosed": 3,
+        "triggersMissed": 0
+      },
+      {
+        "avgEncodeMs": 6.23,
+        "bitrateKbps": 460.0,
+        "bytesWritten": 692204,
+        "channel": 3,
+        "encoderQueueDepth": 0,
+        "errors": 0,
+        "fps": 29.97,
+        "framesDelivered": 361,
+        "framesEncoded": 361,
+        "framesLost": 0,
+        "health": {
+          "reconnectAttempts": 0,
+          "recoveries": 0,
+          "stallEvents": 0,
+          "state": "healthy",
+          "totalDowntimeMs": 0.0
+        },
+        "segmentsClosed": 3,
+        "triggersMissed": 0
+      }
+    ],
+    "currentSegmentIndex": 2,
+    "resolution": "1920x1080",
+    "segmentDurationSec": 4.0,
+    "syncMode": "fsync",
+    "targetFps": 30.0
+  }
+}

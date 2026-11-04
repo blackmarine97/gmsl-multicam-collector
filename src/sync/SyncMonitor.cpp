@@ -30,6 +30,8 @@ SyncReport SyncMonitor::snapshot() const {
     r.p50SkewUs = skewUs_.percentile(50);
     r.p99SkewUs = skewUs_.percentile(99);
     r.maxSkewUs = skewUs_.max();
+    for (std::int64_t edge : {250, 500, 750, 1000, 1500, 2000, 5000, 10000})
+        r.skewBucketsUs.emplace_back(edge, skewUs_.countAtOrBelow(edge));
     return r;
 }
 

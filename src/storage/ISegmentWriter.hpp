@@ -11,6 +11,8 @@ struct SegmentInfo {
     int channel{0};
     std::uint64_t index{0};
     TimestampNs startTsNs{0};
+    int width{0};
+    int height{0};
 };
 
 /// Per-frame metadata written next to the bitstream (frame-accurate timestamps

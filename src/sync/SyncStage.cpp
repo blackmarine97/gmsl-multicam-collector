@@ -44,18 +44,26 @@ void SyncStage::run() {
     while (!input_.isFinished()) {
         // Short timeout so partial sets are emitted on time even if no frame arrives.
         if (auto frame = input_.popFor(2ms)) {
-            switch (synchronizer_.push(std::move(*frame))) {
-                case FrameSynchronizer::PushOutcome::Accepted: break;
-                case FrameSynchronizer::PushOutcome::RejectedLate: late_.fetch_add(1); break;
-                case FrameSynchronizer::PushOutcome::RejectedOutOfOrder: outOfOrder_.fetch_add(1); break;
-                case FrameSynchronizer::PushOutcome::RejectedBadChannel:
-                    LOG_WARN("sync", "frame with invalid channel dropped");
-                    break;
-            }
+            accept(std::move(*frame));
+            // Drain the backlog before judging timeouts. After a stall a frame's
+            // partners are usually already queued; polling after a single pop
+            // would declare them missing and then reject them as late.
+            while (auto queued = input_.tryPop()) accept(std::move(*queued));
         }
         dispatch(synchronizer_.poll(clock_.now()));
     }
     dispatch(synchronizer_.flush());
+}
+
+void SyncStage::accept(VideoFrame frame) {
+    switch (synchronizer_.push(std::move(frame))) {
+        case FrameSynchronizer::PushOutcome::Accepted: break;
+        case FrameSynchronizer::PushOutcome::RejectedLate: late_.fetch_add(1); break;
+        case FrameSynchronizer::PushOutcome::RejectedOutOfOrder: outOfOrder_.fetch_add(1); break;
+        case FrameSynchronizer::PushOutcome::RejectedBadChannel:
+            LOG_WARN("sync", "frame with invalid channel dropped");
+            break;
+    }
 }
 
 void SyncStage::dispatch(const std::vector<SyncedFrameSet>& sets) {

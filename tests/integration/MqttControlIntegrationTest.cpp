@@ -66,10 +66,55 @@ TEST(MqttControlIntegration, CommandRoundTripWithAck) {
     EXPECT_EQ(nlohmann::json::parse(nack->payload)["ok"], false);
     EXPECT_EQ(channel.commandsRejected(), 1u);
 
+    // Regression: these two used to get no reply at all.
+    for (const char* hostile : {R"({"id":"big","command":"echo","params":{"v":1e400}})", "{\"id\":\"\xff\",\"command\":\"echo\"}"}) {
+        ASSERT_TRUE(broker.publishToClient("gmsl/dev1/cmd", hostile));
+        const auto reply = broker.waitForPublish("gmsl/dev1/cmd/ack", 2s);
+        ASSERT_TRUE(reply) << hostile;
+        EXPECT_EQ(nlohmann::json::parse(reply->payload)["ok"], false);
+    }
+    EXPECT_EQ(echo->calls.load(), 1);
+
     const auto connect = broker.lastConnect();
     ASSERT_TRUE(connect);
     EXPECT_EQ(connect->clientId, "dev1");
     client.stop();
+}
+
+/// Regression: a clean DISCONNECT discards the Will, which left the retained
+/// online flag at "true" forever after a graceful shutdown.
+TEST(MqttControlIntegration, GracefulStopAnnouncesOffline) {
+    test::FakeMqttBroker broker;
+    AppConfig cfg;
+    cfg.deviceId = "rig2";
+    cfg.outputDir = (std::filesystem::temp_directory_path() / "gmsl_mqtt_offline_it").string();
+    std::filesystem::remove_all(cfg.outputDir);
+    cfg.video.width = 320;
+    cfg.video.height = 240;
+    cfg.video.encoderThreads = 1;
+    cfg.status.enabled = false;
+    cfg.mqtt.host = "127.0.0.1";
+    cfg.mqtt.port = broker.port();
+    Application app(cfg);
+    app.start();
+    const auto online = broker.waitForPublish("gmsl/rig2/online", 3s);
+    ASSERT_TRUE(online);
+    EXPECT_EQ(online->payload, "true");
+    app.stop();
+    const auto offline = broker.waitForPublish("gmsl/rig2/online", 2s);
+    ASSERT_TRUE(offline);
+    EXPECT_EQ(offline->payload, "false");
+    EXPECT_TRUE(offline->retain);
+}
+
+/// Regression: a bad preset used to run "successfully" while recording nothing.
+TEST(ApplicationStartup, InvalidEncoderSettingsFailImmediately) {
+    AppConfig cfg;
+    cfg.outputDir = (std::filesystem::temp_directory_path() / "gmsl_bad_preset_it").string();
+    cfg.video.preset = "warp";
+    cfg.status.enabled = false;
+    cfg.mqtt.enabled = false;
+    EXPECT_THROW(Application app(cfg), std::invalid_argument);
 }
 
 TEST(MqttControlIntegration, ReconnectsAndResubscribesAfterConnectionLoss) {

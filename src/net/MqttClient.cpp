@@ -43,7 +43,7 @@ void Client::stop() {
     }
     {
         std::lock_guard lock(sendMutex_);
-        socket_.shutdown();
+        if (stream_) stream_->shutdown();
     }
     if (thread_.joinable()) thread_.join();
 }
@@ -73,8 +73,8 @@ ClientStats Client::stats() const {
 
 void Client::send(const Bytes& bytes) {
     std::lock_guard lock(sendMutex_);
-    if (!socket_.valid()) throw std::runtime_error("not connected");
-    socket_.sendAll(bytes.data(), bytes.size());
+    if (!stream_ || !stream_->valid()) throw std::runtime_error("not connected");
+    stream_->sendAll(bytes.data(), bytes.size());
     lastSend_ = Clock::now();
 }
 
@@ -102,7 +102,7 @@ void Client::run() {
             session();
             setConnected(false);
             std::lock_guard lock(sendMutex_);
-            socket_.close();
+            stream_.reset();
         }
         std::unique_lock lock(lifecycleMutex_);
         if (!running_) break;
@@ -114,10 +114,16 @@ void Client::run() {
 
 bool Client::connectOnce() {
     try {
-        auto sock = net::TcpSocket::connect(config_.host, config_.port, config_.connectTimeout);
+        auto tcp = net::TcpSocket::connect(config_.host, config_.port, config_.connectTimeout);
+        std::unique_ptr<net::IByteStream> stream;
+        if (config_.tls) {
+            stream = net::wrapTls(std::move(tcp), *config_.tls, config_.host, config_.connectTimeout);
+        } else {
+            stream = std::make_unique<net::TcpSocket>(std::move(tcp));
+        }
         {
             std::lock_guard lock(sendMutex_);
-            socket_ = std::move(sock);
+            stream_ = std::move(stream);
         }
         send(encodeConnect(config_.connect));
 
@@ -125,10 +131,10 @@ bool Client::connectOnce() {
         std::uint8_t buf[256];
         const auto deadline = Clock::now() + 5s;
         while (Clock::now() < deadline) {
-            const auto r = socket_.receive(buf, sizeof(buf), 200ms);
-            if (r.status == net::TcpSocket::RecvStatus::Closed || r.status == net::TcpSocket::RecvStatus::Error)
+            const auto r = stream_->receive(buf, sizeof(buf), 200ms);
+            if (r.status == net::IByteStream::RecvStatus::Closed || r.status == net::IByteStream::RecvStatus::Error)
                 throw std::runtime_error("closed during CONNECT");
-            if (r.status != net::TcpSocket::RecvStatus::Data) continue;
+            if (r.status != net::IByteStream::RecvStatus::Data) continue;
             parser.feed(buf, r.bytes);
             if (auto p = parser.next()) {
                 if (p->type != PacketType::ConnAck) throw ProtocolError("expected CONNACK");
@@ -143,7 +149,7 @@ bool Client::connectOnce() {
         setError(e.what());
         LOG_DEBUG("mqtt", "connect failed: " << e.what());
         std::lock_guard lock(sendMutex_);
-        socket_.close();
+        stream_.reset();
         return false;
     }
 }
@@ -164,12 +170,12 @@ void Client::session() {
                 std::lock_guard lock(lifecycleMutex_);
                 if (!running_) return;
             }
-            const auto r = socket_.receive(buf, sizeof(buf), 200ms);
-            if (r.status == net::TcpSocket::RecvStatus::Closed || r.status == net::TcpSocket::RecvStatus::Error) {
+            const auto r = stream_->receive(buf, sizeof(buf), 200ms);
+            if (r.status == net::IByteStream::RecvStatus::Closed || r.status == net::IByteStream::RecvStatus::Error) {
                 setError("connection lost");
                 return;
             }
-            if (r.status == net::TcpSocket::RecvStatus::Data) {
+            if (r.status == net::IByteStream::RecvStatus::Data) {
                 parser.feed(buf, r.bytes);
                 while (auto p = parser.next()) {
                     switch (p->type) {

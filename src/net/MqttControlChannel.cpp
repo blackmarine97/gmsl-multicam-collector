@@ -33,7 +33,16 @@ void MqttControlChannel::handle(const mqtt::PublishMessage& message) {
 
     LOG_INFO("control", "command '" << command.name << "' id=" << command.requestId << " -> "
                                     << (result.ok ? "ok" : "rejected") << ": " << result.message);
-    client_.publish(ackTopic(deviceId_), toAckJson(command, result).dump());
+    client_.publish(ackTopic(deviceId_), toAckPayload(command, result));
+}
+
+void MqttControlChannel::announceOffline() {
+    // A clean DISCONNECT discards the Will, so the retained "true" must be replaced here.
+    client_.publish(onlineTopic(deviceId_), "false", /*retain*/ true);
+}
+
+void MqttControlChannel::publishEvent(const nlohmann::json& event) {
+    client_.publish(eventTopic(deviceId_), event.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
 }
 
 }  // namespace gmsl

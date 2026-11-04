@@ -1,0 +1,4 @@
+/home/bae/demo/aligned_sensors.csv: 901 sets
+  humidity0: 31 samples, worst |dt| 496.00 ms ok
+  imu0: 3005 samples, worst |dt| 4.67 ms ok
+  temp0: 31 samples, worst |dt| 495.98 ms ok

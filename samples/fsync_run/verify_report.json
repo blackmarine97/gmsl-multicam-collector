@@ -28,7 +28,7 @@
     {
       "name": "frame files agree with sync log",
       "passed": true,
-      "detail": "3602 frames cross-checked, 0 mismatches"
+      "detail": "3602 frames cross-checked, 0 mismatches, 0 segment files removed by retention"
     },
     {
       "name": "segments aligned across channels",

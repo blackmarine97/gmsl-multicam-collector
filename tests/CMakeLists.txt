@@ -12,6 +12,12 @@ add_executable(gmsl_unit_tests
     unit/FrameBufferPoolTest.cpp
     unit/HistogramTest.cpp
     unit/FrameSynchronizerTest.cpp
+    unit/SyncStageTest.cpp
+    unit/ChannelSupervisorTest.cpp
+    unit/Mp4WriterTest.cpp
+    unit/SegmentRetentionTest.cpp
+    unit/PrometheusFormatTest.cpp
+    unit/DeviceCameraTest.cpp
     unit/SegmentSchedulerTest.cpp
     unit/MqttCodecTest.cpp
     unit/ControlCommandTest.cpp
@@ -26,6 +32,8 @@ target_link_libraries(gmsl_unit_tests PRIVATE gmsl_test_support GTest::gtest_mai
 add_executable(gmsl_integration_tests
     integration/PipelineIntegrationTest.cpp
     integration/SyncModeIntegrationTest.cpp
+    integration/ChannelRecoveryIntegrationTest.cpp
+    integration/MetricsAndBackendIntegrationTest.cpp
     integration/HttpStatusIntegrationTest.cpp
     integration/MqttControlIntegrationTest.cpp)
 target_link_libraries(gmsl_integration_tests PRIVATE gmsl_test_support GTest::gtest_main)

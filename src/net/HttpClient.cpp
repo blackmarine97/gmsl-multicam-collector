@@ -12,8 +12,13 @@ struct HttpLibClient::Impl {
     explicit Impl(const std::string& baseUrl) : client(baseUrl) {}
 };
 
-HttpLibClient::HttpLibClient(const std::string& baseUrl, std::chrono::milliseconds timeout)
+HttpLibClient::HttpLibClient(const std::string& baseUrl, std::chrono::milliseconds timeout, const HttpClientOptions& options)
     : impl_(std::make_unique<Impl>(baseUrl)) {
+    if (!options.bearerToken.empty())
+        impl_->client.set_default_headers({{"Authorization", "Bearer " + options.bearerToken}});
+#ifdef CPPHTTPLIB_OPENSSL_SUPPORT
+    if (!options.caFile.empty()) impl_->client.set_ca_cert_path(options.caFile);
+#endif
     const auto secs = static_cast<time_t>(timeout.count() / 1000);
     const auto usecs = static_cast<time_t>((timeout.count() % 1000) * 1000);
     impl_->client.set_connection_timeout(secs, usecs);

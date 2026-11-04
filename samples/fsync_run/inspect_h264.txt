@@ -1,11 +1,11 @@
-[OK ] ch0/ch0_seg000000.h264:    595082 B, pictures 300/300, IDR slices 120, NAL {'SPS': 10, 'PPS': 10, 'SEI': 1, 'IDR': 120, 'slice': 3480}
-[OK ] ch2/ch2_seg000000.h264:    549324 B, pictures 298/298, IDR slices 120, NAL {'SPS': 10, 'PPS': 10, 'SEI': 1, 'IDR': 120, 'slice': 3456}
-[OK ] ch3/ch3_seg000000.h264:    569918 B, pictures 300/300, IDR slices 120, NAL {'SPS': 10, 'PPS': 10, 'SEI': 1, 'IDR': 120, 'slice': 3480}
 [OK ] ch1/ch1_seg000000.h264:    597433 B, pictures 300/300, IDR slices 120, NAL {'SPS': 10, 'PPS': 10, 'SEI': 1, 'IDR': 120, 'slice': 3480}
-[OK ] ch0/ch0_seg000001.h264:    601402 B, pictures 301/301, IDR slices 132, NAL {'SPS': 11, 'PPS': 11, 'SEI': 1, 'IDR': 132, 'slice': 3480}
-[OK ] ch2/ch2_seg000001.h264:    561072 B, pictures 301/301, IDR slices 132, NAL {'SPS': 11, 'PPS': 11, 'SEI': 1, 'IDR': 132, 'slice': 3480}
+[OK ] ch3/ch3_seg000000.h264:    569918 B, pictures 300/300, IDR slices 120, NAL {'SPS': 10, 'PPS': 10, 'SEI': 1, 'IDR': 120, 'slice': 3480}
+[OK ] ch0/ch0_seg000000.h264:    595095 B, pictures 300/300, IDR slices 120, NAL {'SPS': 10, 'PPS': 10, 'SEI': 1, 'IDR': 120, 'slice': 3480}
+[OK ] ch2/ch2_seg000000.h264:    549324 B, pictures 298/298, IDR slices 120, NAL {'SPS': 10, 'PPS': 10, 'SEI': 1, 'IDR': 120, 'slice': 3456}
 [OK ] ch3/ch3_seg000001.h264:    578301 B, pictures 301/301, IDR slices 132, NAL {'SPS': 11, 'PPS': 11, 'SEI': 1, 'IDR': 132, 'slice': 3480}
+[OK ] ch0/ch0_seg000001.h264:    601404 B, pictures 301/301, IDR slices 132, NAL {'SPS': 11, 'PPS': 11, 'SEI': 1, 'IDR': 132, 'slice': 3480}
 [OK ] ch1/ch1_seg000001.h264:    601698 B, pictures 301/301, IDR slices 132, NAL {'SPS': 11, 'PPS': 11, 'SEI': 1, 'IDR': 132, 'slice': 3480}
+[OK ] ch2/ch2_seg000001.h264:    561072 B, pictures 301/301, IDR slices 132, NAL {'SPS': 11, 'PPS': 11, 'SEI': 1, 'IDR': 132, 'slice': 3480}
 [OK ] ch0/ch0_seg000002.h264:    576056 B, pictures 300/300, IDR slices 120, NAL {'SPS': 10, 'PPS': 10, 'SEI': 1, 'IDR': 120, 'slice': 3480}
 [OK ] ch1/ch1_seg000002.h264:    576484 B, pictures 300/300, IDR slices 120, NAL {'SPS': 10, 'PPS': 10, 'SEI': 1, 'IDR': 120, 'slice': 3480}
 [OK ] ch2/ch2_seg000002.h264:    549611 B, pictures 300/300, IDR slices 120, NAL {'SPS': 10, 'PPS': 10, 'SEI': 1, 'IDR': 120, 'slice': 3480}

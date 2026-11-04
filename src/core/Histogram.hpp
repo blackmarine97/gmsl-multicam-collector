@@ -23,6 +23,9 @@ public:
     /// Upper edge of the bucket containing the p-th percentile, clamped to max().
     /// p in [0, 100].
     std::int64_t percentile(double p) const;
+    /// Samples in buckets whose upper edge is <= value (exact when value is a multiple
+    /// of the bucket width). For exporting cumulative histograms.
+    std::uint64_t countAtOrBelow(std::int64_t value) const;
 
 private:
     const std::int64_t bucketWidth_;

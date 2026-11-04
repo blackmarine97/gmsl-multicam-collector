@@ -18,6 +18,7 @@ option(GMSL_BUILD_TESTS        "Build unit and integration tests"               
 option(GMSL_BUNDLE_X264        "Build libx264 from source when it is not installed"  ON)
 option(GMSL_ENABLE_SANITIZERS  "Build with AddressSanitizer + UBSan"                 OFF)
 option(GMSL_ENABLE_TSAN        "Build with ThreadSanitizer"                          OFF)
+option(GMSL_ENABLE_TLS         "MQTT over TLS and HTTPS status reports (needs OpenSSL 3)" OFF)
 
 if(GMSL_ENABLE_SANITIZERS AND GMSL_ENABLE_TSAN)
     message(FATAL_ERROR "ASan and TSan cannot be combined; use separate build trees")

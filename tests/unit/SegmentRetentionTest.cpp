@@ -1,0 +1,125 @@
+#include <gtest/gtest.h>
+
+#include <atomic>
+#include <filesystem>
+#include <fstream>
+#include <thread>
+#include <vector>
+
+#include "storage/SegmentRetention.hpp"
+
+using namespace gmsl;
+namespace fs = std::filesystem;
+
+namespace {
+struct Fixture {
+    fs::path root;
+    explicit Fixture(const std::string& name) : root(fs::temp_directory_path() / name) {
+        fs::remove_all(root);
+        fs::create_directories(root);
+    }
+    ~Fixture() { fs::remove_all(root); }
+
+    SegmentEntry segment(int channel, std::uint64_t index, std::uint64_t bytes) {
+        const std::string dir = "ch" + std::to_string(channel);
+        fs::create_directories(root / dir);
+        const std::string stem = dir + "_seg" + std::to_string(index);
+        std::ofstream(root / dir / (stem + ".h264")) << "x";
+        std::ofstream(root / dir / (stem + ".frames.csv")) << "x";
+        SegmentEntry e;
+        e.channel = channel;
+        e.index = index;
+        e.bytes = bytes;
+        e.file = dir + "/" + stem + ".h264";
+        return e;
+    }
+    bool exists(const std::string& relative) const { return fs::exists(root / relative); }
+};
+}  // namespace
+
+TEST(SegmentRetention, UnderTheLimitNothingIsDeleted) {
+    Fixture f("gmsl_retention_under");
+    SegmentRetention r(f.root, {1000, 0});
+    r.onSegmentClosed(f.segment(0, 0, 400));
+    r.onSegmentClosed(f.segment(0, 1, 400));
+    EXPECT_TRUE(f.exists("ch0/ch0_seg0.h264"));
+    EXPECT_EQ(r.stats().segmentsDeleted, 0u);
+    EXPECT_EQ(r.stats().retainedBytes, 800u);
+}
+
+TEST(SegmentRetention, DeletesOldestIndexOnAllChannelsTogether) {
+    Fixture f("gmsl_retention_all");
+    SegmentRetention r(f.root, {1000, 0});
+    for (int ch = 0; ch < 2; ++ch) r.onSegmentClosed(f.segment(ch, 0, 400));
+    for (int ch = 0; ch < 2; ++ch) r.onSegmentClosed(f.segment(ch, 1, 400));
+
+    EXPECT_FALSE(f.exists("ch0/ch0_seg0.h264"));
+    EXPECT_FALSE(f.exists("ch1/ch1_seg0.h264")) << "never leave one channel without its partner";
+    EXPECT_FALSE(f.exists("ch0/ch0_seg0.frames.csv"));
+    EXPECT_TRUE(f.exists("ch0/ch0_seg1.h264"));
+    EXPECT_TRUE(f.exists("ch1/ch1_seg1.h264"));
+
+    const auto s = r.stats();
+    EXPECT_EQ(s.segmentsDeleted, 1u);
+    EXPECT_EQ(s.bytesDeleted, 800u);
+    EXPECT_EQ(s.retainedBytes, 800u);
+
+    std::ifstream log(f.root / "deleted_segments.csv");
+    std::string header, row;
+    std::getline(log, header);
+    std::getline(log, row);
+    EXPECT_EQ(header, "file,index,bytes");
+    EXPECT_EQ(row, "ch0/ch0_seg0.h264,0,400");
+}
+
+TEST(SegmentRetention, NeverDeletesTheNewestIndex) {
+    Fixture f("gmsl_retention_newest");
+    SegmentRetention r(f.root, {100, 0});
+    r.onSegmentClosed(f.segment(0, 0, 5000));
+    EXPECT_TRUE(f.exists("ch0/ch0_seg0.h264")) << "a single oversized segment stays";
+    r.onSegmentClosed(f.segment(0, 1, 5000));
+    EXPECT_FALSE(f.exists("ch0/ch0_seg0.h264"));
+    EXPECT_TRUE(f.exists("ch0/ch0_seg1.h264"));
+}
+
+TEST(SegmentRetention, FreeSpaceLimitTriggersDeletion) {
+    Fixture f("gmsl_retention_free");
+    std::atomic<std::uint64_t> free{1'000'000};
+    SegmentRetention r(f.root, {0, 500'000}, [&](const fs::path&) { return free.load(); });
+    r.onSegmentClosed(f.segment(0, 0, 100));
+    r.onSegmentClosed(f.segment(0, 1, 100));
+    EXPECT_TRUE(f.exists("ch0/ch0_seg0.h264"));
+    free = 100;
+    r.onSegmentClosed(f.segment(0, 2, 100));
+    EXPECT_FALSE(f.exists("ch0/ch0_seg0.h264"));
+    EXPECT_FALSE(f.exists("ch0/ch0_seg1.h264"));
+    EXPECT_TRUE(f.exists("ch0/ch0_seg2.h264")) << "keeps deleting until only the newest remains";
+}
+
+TEST(SegmentRetention, ConcurrentClosesAreSafe) {
+    Fixture f("gmsl_retention_threads");
+    SegmentRetention r(f.root, {1000, 0});
+    std::vector<SegmentEntry> entries[4];
+    for (int ch = 0; ch < 4; ++ch)
+        for (std::uint64_t i = 0; i < 50; ++i) entries[ch].push_back(f.segment(ch, i, 100));
+    std::vector<std::thread> threads;
+    for (int ch = 0; ch < 4; ++ch)
+        threads.emplace_back([&, ch] {
+            for (const auto& e : entries[ch]) r.onSegmentClosed(e);
+        });
+    for (auto& t : threads) t.join();
+    const auto s = r.stats();
+    EXPECT_EQ(s.retainedBytes + s.bytesDeleted, 20'000u);
+    EXPECT_LE(s.retainedBytes, 1400u);
+}
+
+TEST(SegmentRetention, RemovesStalePartFilesOnly) {
+    Fixture f("gmsl_retention_parts");
+    fs::create_directories(f.root / "ch0");
+    std::ofstream(f.root / "ch0/a.h264.part") << "x";
+    std::ofstream(f.root / "ch0/a.frames.csv.part") << "x";
+    std::ofstream(f.root / "ch0/b.h264") << "x";
+    EXPECT_EQ(SegmentRetention::removeStaleParts(f.root), 2u);
+    EXPECT_TRUE(f.exists("ch0/b.h264"));
+    EXPECT_EQ(SegmentRetention::removeStaleParts(f.root / "missing"), 0u);
+}

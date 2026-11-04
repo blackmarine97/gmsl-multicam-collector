@@ -10,9 +10,15 @@ namespace gmsl {
 RecordingController::RecordingController(Targets targets, double initialFps, double minFps, double maxFps)
     : targets_(std::move(targets)), minFps_(minFps), maxFps_(maxFps), fps_(initialFps) {}
 
-void RecordingController::startRecording() { targets_.dispatcher->setRecording(true); }
+void RecordingController::startRecording() {
+    targets_.dispatcher->setRecording(true);
+    if (targets_.sensorRecorder) targets_.sensorRecorder->setRecording(true);
+}
 
-void RecordingController::stopRecording() { targets_.dispatcher->setRecording(false); }
+void RecordingController::stopRecording() {
+    targets_.dispatcher->setRecording(false);
+    if (targets_.sensorRecorder) targets_.sensorRecorder->setRecording(false);
+}
 
 bool RecordingController::isRecording() const { return targets_.dispatcher->isRecording(); }
 

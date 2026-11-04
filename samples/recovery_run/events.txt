@@ -1,0 +1,6 @@
+gmsl/gmsl-sim-01/event {"channel":0,"detail":"first frame received","state":"healthy","timestamp":"2026-11-04T14:09:38.755Z","type":"channel_state"}
+gmsl/gmsl-sim-01/event {"channel":1,"detail":"first frame received","state":"healthy","timestamp":"2026-11-04T14:09:38.756Z","type":"channel_state"}
+gmsl/gmsl-sim-01/event {"channel":2,"detail":"first frame received","state":"healthy","timestamp":"2026-11-04T14:09:38.756Z","type":"channel_state"}
+gmsl/gmsl-sim-01/event {"channel":3,"detail":"first frame received","state":"healthy","timestamp":"2026-11-04T14:09:38.756Z","type":"channel_state"}
+gmsl/gmsl-sim-01/event {"channel":1,"detail":"no frame for 523.290866 ms","state":"down","timestamp":"2026-11-04T14:09:43.212Z","type":"channel_state"}
+gmsl/gmsl-sim-01/event {"channel":1,"detail":"recovered after 2965.705261 ms","state":"healthy","timestamp":"2026-11-04T14:09:45.665Z","type":"channel_state"}

@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
-"""Structural check of the H.264 segments without a decoder.
+"""Structural check of the recorded segments without a decoder.
 
-For every file in segments.csv: parse Annex-B NAL units, verify the segment
-starts with SPS + PPS + IDR, and count pictures (slices with first_mb == 0)
-against the frames recorded in the manifest.
+For every file in segments.csv, raw .h264 or .mp4: walk the NAL units, verify the
+segment can be decoded on its own (parameter sets + IDR first), and count pictures
+(slices with first_mb == 0) against the frames recorded in the manifest. Files
+removed by the storage limit (deleted_segments.csv) are skipped.
 
 Usage: scripts/inspect_h264.py <output_dir>      (exit 1 on any problem)
 If ffprobe is installed, also try:
-  ffprobe -v error -count_frames -show_entries stream=nb_read_frames,width,height <file.h264>
+  ffprobe -v error -count_frames -show_entries stream=nb_read_frames,width,height <file>
 """
 from __future__ import annotations
 
 import csv
+import struct
 import sys
 from collections import Counter
 from pathlib import Path
@@ -19,18 +21,83 @@ from pathlib import Path
 NAL_NAMES = {1: "slice", 5: "IDR", 6: "SEI", 7: "SPS", 8: "PPS", 9: "AUD"}
 
 
-def inspect(path: Path) -> tuple[list[int], int]:
-    data = path.read_bytes()
+def count_picture(nal_type: int, first_payload_byte: int) -> bool:
+    # first_mb_in_slice is ue(v); value 0 is coded as a single '1' bit.
+    return nal_type in (1, 5) and bool(first_payload_byte & 0x80)
+
+
+def inspect_annex_b(data: bytes) -> tuple[list[int], int]:
     types, pictures = [], 0
     pos = 0
     while (pos := data.find(b"\x00\x00\x01", pos)) >= 0 and pos + 4 < len(data):
         t = data[pos + 3] & 0x1F
         types.append(t)
-        # first_mb_in_slice is ue(v); value 0 is coded as a single '1' bit.
-        if t in (1, 5) and data[pos + 4] & 0x80:
-            pictures += 1
+        pictures += count_picture(t, data[pos + 4])
         pos += 4
     return types, pictures
+
+
+def top_level_boxes(data: bytes) -> dict[bytes, tuple[int, int]]:
+    """Box type -> (payload offset, end). Raises ValueError on a broken layout."""
+    boxes, pos = {}, 0
+    while pos + 8 <= len(data):
+        size, kind = struct.unpack(">I4s", data[pos:pos + 8])
+        header = 8
+        if size == 1:
+            size = struct.unpack(">Q", data[pos + 8:pos + 16])[0]
+            header = 16
+        if size < header or pos + size > len(data):
+            raise ValueError(f"bad box {kind!r} at {pos}")
+        boxes[kind] = (pos + header, pos + size)
+        pos += size
+    if pos != len(data):
+        raise ValueError("trailing bytes after the last box")
+    return boxes
+
+
+def inspect_mp4(data: bytes, expected: int) -> tuple[list[int], int, str]:
+    """Returns NAL types in mdat, picture count and a problem description (empty = fine)."""
+    boxes = top_level_boxes(data)
+    if not all(k in boxes for k in (b"ftyp", b"mdat", b"moov")):
+        return [], 0, f"missing boxes, found {sorted(boxes)}"
+    types, pictures = [], 0
+    pos, end = boxes[b"mdat"]
+    while pos + 5 <= end:
+        length = struct.unpack(">I", data[pos:pos + 4])[0]
+        t = data[pos + 4] & 0x1F
+        types.append(t)
+        if length >= 2:
+            pictures += count_picture(t, data[pos + 5])
+        pos += 4 + length
+    if pos != end:
+        return types, pictures, "NAL lengths do not add up to mdat"
+    moov = data[boxes[b"moov"][0]:boxes[b"moov"][1]]
+    if b"avcC" not in moov:
+        return types, pictures, "no avcC (parameter sets) in moov"
+    stsz = moov.find(b"stsz")
+    samples = struct.unpack(">I", moov[stsz + 12:stsz + 16])[0]
+    if samples != expected:
+        return types, pictures, f"stsz has {samples} samples"
+    return types, pictures, ""
+
+
+def check_segment(path: Path, expected: int) -> tuple[bool, str]:
+    data = path.read_bytes()
+    if path.suffix == ".mp4":
+        try:
+            types, pictures, problem = inspect_mp4(data, expected)
+        except (ValueError, struct.error) as e:
+            return False, str(e)
+        first_slice = next((t for t in types if t in (1, 5)), None)
+        ok = not problem and first_slice == 5 and pictures == expected
+    else:
+        types, pictures = inspect_annex_b(data)
+        first_slice = next((t for t in types if t in (1, 5)), None)
+        problem = ""
+        ok = types[:2] == [7, 8] and first_slice == 5 and pictures == expected
+    counts = Counter(NAL_NAMES.get(t, str(t)) for t in types)
+    detail = f"{len(data):>9} B, pictures {pictures}/{expected}, IDR slices {counts.get('IDR', 0)}, NAL {dict(counts)}"
+    return ok, f"{detail} {problem}".rstrip()
 
 
 def main() -> int:
@@ -38,20 +105,28 @@ def main() -> int:
         print(__doc__)
         return 2
     out = Path(sys.argv[1])
-    problems = 0
     with open(out / "segments.csv", newline="") as f:
         segments = list(csv.DictReader(f))
+    deleted_path = out / "deleted_segments.csv"
+    deleted = set()
+    if deleted_path.exists():
+        with open(deleted_path, newline="") as f:
+            deleted = {row["file"] for row in csv.DictReader(f)}
+
+    problems = checked = 0
     for seg in segments:
+        if seg["file"] in deleted:
+            continue
+        checked += 1
         path = out / seg["file"]
-        types, pictures = inspect(path)
-        expected = int(seg["frames"])
-        first_slice = next((t for t in types if t in (1, 5)), None)
-        ok = types[:2] == [7, 8] and first_slice == 5 and pictures == expected
+        if not path.exists():
+            ok, detail = False, "file is missing"
+        else:
+            ok, detail = check_segment(path, int(seg["frames"]))
         problems += not ok
-        counts = Counter(NAL_NAMES.get(t, str(t)) for t in types)
-        print(f"[{'OK ' if ok else 'BAD'}] {seg['file']}: {path.stat().st_size:>9} B, pictures {pictures}/{expected}, "
-              f"IDR slices {counts.get('IDR', 0)}, NAL {dict(counts)}")
-    print(f"\n{len(segments) - problems}/{len(segments)} segments OK")
+        print(f"[{'OK ' if ok else 'BAD'}] {seg['file']}: {detail}")
+    suffix = f" ({len(deleted)} removed by retention)" if deleted else ""
+    print(f"\n{checked - problems}/{checked} segments OK{suffix}")
     return 1 if problems else 0
 
 

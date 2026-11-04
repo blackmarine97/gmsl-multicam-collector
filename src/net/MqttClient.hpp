@@ -4,13 +4,16 @@
 #include <chrono>
 #include <condition_variable>
 #include <functional>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include "net/MqttCodec.hpp"
 #include "net/TcpSocket.hpp"
+#include "net/TlsStream.hpp"
 
 namespace gmsl::mqtt {
 
@@ -21,6 +24,7 @@ struct ClientConfig {
     std::chrono::milliseconds connectTimeout{3000};
     std::chrono::milliseconds reconnectMin{500};
     std::chrono::milliseconds reconnectMax{10'000};
+    std::optional<net::TlsOptions> tls;
 };
 
 struct ClientStats {
@@ -77,7 +81,7 @@ private:
     std::thread thread_;
 
     std::mutex sendMutex_;
-    net::TcpSocket socket_;
+    std::unique_ptr<net::IByteStream> stream_;
     std::chrono::steady_clock::time_point lastSend_;
     std::uint16_t nextPacketId_{1};
 

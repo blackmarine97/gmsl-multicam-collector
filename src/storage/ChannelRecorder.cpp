@@ -55,12 +55,13 @@ void ChannelRecorder::run() {
                 handleFrame(*job);
             }
         } catch (const std::exception& e) {
-            // One bad frame/segment must not kill the channel: log, drop the
-            // segment state and let the next frame open a fresh segment.
-            errors_.fetch_add(1);
-            LOG_ERROR("recorder", "ch" << channel_ << ": " << e.what());
-            currentSegment_.reset();
-            inFlight_.clear();
+            // One bad frame/segment must not kill the channel: keep what was
+            // already written and let the next frame open a fresh segment file.
+            // Rate-limited: a full disk fails on every frame.
+            const auto count = errors_.fetch_add(1) + 1;
+            if (count <= 5 || count % 100 == 0)
+                LOG_ERROR("recorder", "ch" << channel_ << " (error #" << count << "): " << e.what());
+            abandonSegment();
         }
     }
     try {
@@ -79,7 +80,7 @@ void ChannelRecorder::handleFrame(const EncodeJob& job) {
         s.bitrateKbps = bitrateKbps_.load();
         s.fps = fps_.load();
         encoder_->open(s);  // fresh encoder => segment starts with SPS/PPS/IDR
-        writer_->open({channel_, job.segmentIndex, job.frame.captureTsNs});
+        writer_->open({channel_, job.segmentIndex, job.frame.captureTsNs, job.frame.width, job.frame.height});
         currentSegment_ = job.segmentIndex;
     }
 
@@ -101,6 +102,16 @@ void ChannelRecorder::finishSegment() {
     inFlight_.clear();
     currentSegment_.reset();
     segmentsClosed_.fetch_add(1);
+}
+
+void ChannelRecorder::abandonSegment() {
+    try {
+        writer_->close();
+    } catch (const std::exception& e) {
+        LOG_ERROR("recorder", "ch" << channel_ << " close after error: " << e.what());
+    }
+    currentSegment_.reset();
+    inFlight_.clear();
 }
 
 void ChannelRecorder::writePackets(const std::vector<EncodedPacket>& packets) {

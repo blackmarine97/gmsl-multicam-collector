@@ -26,6 +26,9 @@ int main(int argc, char** argv) {
 
     std::signal(SIGINT, onSignal);
     std::signal(SIGTERM, onSignal);
+    // A remote peer closing a connection must surface as a write error, never kill
+    // the recording. OpenSSL writes with plain write(), which raises SIGPIPE.
+    std::signal(SIGPIPE, SIG_IGN);
 
     try {
         gmsl::Application app(config);

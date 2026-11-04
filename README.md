@@ -6,6 +6,9 @@ A C++17 application that collects 4 GMSL camera channels (2 MP, 20–30 fps) tog
 - **H.264 encoding**: libx264. Files are split at a fixed interval, and every channel splits on the same frame set.
 - **Sensors**: temperature 1 Hz, humidity 1 Hz, 3-axis acceleration 100 Hz, on the same monotonic clock as the video.
 - **Remote integration**: status reports via HTTP POST (OpenAPI server), control commands via MQTT. The whole system runs with Docker Compose.
+- **Self-recovery**: a channel that stops delivering is detected and reconnected with backoff while the others keep recording. MQTT and HTTP reconnect too.
+
+Beyond the assignment: MP4 output, disk retention, Prometheus metrics and a Grafana dashboard, TLS and token auth, a V4L2 backend for real cameras, GitHub Actions CI, a 4-channel preview and a sensor alignment tool. See [§8](#8-additional-features).
 
 | Document | Contents |
 |---|---|
@@ -58,6 +61,7 @@ cmake --build build -j
 | `--channels`, `--resolution WxH`, `--fps` | Channel count (1–8), resolution, frame rate (20–30) |
 | `--sync-mode fsync\|freerun` | Shared trigger (default) / per-sensor free-running oscillator (for comparison) |
 | `--segment <s>` | File split interval |
+| `--container h264\|mp4` | Raw stream (survives a crash) or MP4 (plays anywhere) |
 | `--status-url`, `--no-status` | HTTP status server / disable |
 | `--mqtt-host`, `--mqtt-port`, `--no-mqtt` | MQTT broker / disable |
 | `--print-config` | Print the effective configuration and exit |
@@ -80,7 +84,7 @@ output/
 ### Full system (Docker)
 
 ```bash
-docker compose up --build
+mkdir -p output-docker && HOST_UID=$(id -u) HOST_GID=$(id -g) docker compose up --build
 ```
 
 | Service | Address | Role |
@@ -114,6 +118,7 @@ curl -s http://localhost:8080/api/v1/devices/gmsl-sim-01/status/latest
 | `force_keyframe` | — | All channels emit an IDR on the same set |
 | `report_status` | — | Send an HTTP status report immediately |
 | `ping`, `help` | — | Liveness check / list commands |
+| `inject_link_failure` | `channel`, `seconds` | Simulated hardware only: drops one camera link to exercise recovery |
 
 Every command is answered on `gmsl/<deviceId>/cmd/ack` with `{"id","command","ok","message","data"}`, including an error reply for malformed JSON. Connection state is kept as a retained message on `gmsl/<deviceId>/online`; on an abnormal disconnect the broker publishes `"false"` via the Last Will.
 
@@ -181,10 +186,11 @@ scripts/run_tests.sh --sanitize
 
 | Suite | Count | Covers |
 |---|---|---|
-| C++ unit (`-L unit`) | 66 | Queue, buffer pool, histogram, sync algorithm (incl. an arrival-order-independence property test), segment scheduler, MQTT codec (byte-exact against the spec), command parsing & dispatch, controller input validation, sensors, x264 (SPS/PPS/IDR), channel recorder, status reporter (backoff), config & CLI |
-| C++ integration (`-L integration`) | 12 | Full pipeline (skew, splitting and bitstream verified from files), FSYNC vs free-run, margin under 2× jitter, HTTP reporting (in-process server; capture unaffected when the server is down), MQTT (fake broker over real TCP: command & ack, reconnect & resubscribe, keep-alive, remote control of a running pipeline) |
-| Python | 5 | Status server contract tests (`server/test_status_server.py`) |
-| Python smoke | 26 checks | Whole system with real processes (`scripts/smoke_test.py`): starts the status server and collector as separate processes and checks exit codes, output files, `verify_sync.py`, `inspect_h264.py`, reports received by the server, `run_summary.json`, rejection of invalid config, and graceful shutdown on SIGINT |
+| C++ unit (`-L unit`) | 109 | Queue, buffer pool, histogram, sync algorithm (incl. an arrival-order-independence property test), channel supervisor, MP4 muxer, retention, pixel formats, device camera (fake device), Prometheus format, segment scheduler, MQTT codec (byte-exact against the spec), command parsing & dispatch, controller input validation, sensors, x264 (SPS/PPS/IDR), channel recorder, status reporter (backoff), config & CLI |
+| C++ integration (`-L integration`) | 24 | Full pipeline (skew, splitting and bitstream verified from files), channel recovery after a link failure, metrics endpoint, missing V4L2 devices, FSYNC vs free-run, margin under 2× jitter, HTTP reporting (in-process server; capture unaffected when the server is down), MQTT (fake broker over real TCP: command & ack, reconnect & resubscribe, keep-alive, remote control of a running pipeline) |
+| Python | 9 | Status server contract tests (`server/test_status_server.py`) |
+| Python smoke | 33 checks | Whole system with real processes (`scripts/smoke_test.py`): starts the status server and collector as separate processes and checks exit codes, output files, `verify_sync.py`, `inspect_h264.py`, reports received by the server, `run_summary.json`, rejection of invalid config, graceful shutdown on SIGINT, MP4 output and the storage limit |
+| Real broker | 13 checks, 22 with TLS | `scripts/test_real_broker.sh` against real Mosquitto: commands, events, broker restart, Last Will; a TLS build adds MQTT over TLS and HTTPS, including rejected certificates and tokens |
 
 The smoke test can also be run on its own (defaults: 4ch, 1920×1080, 30 fps, 8 s):
 
@@ -192,7 +198,7 @@ The smoke test can also be run on its own (defaults: 4ch, 1920×1080, 30 fps, 8 
 python3 scripts/smoke_test.py --bin build/src/gmsl_collector
 ```
 
-All 78 C++ tests pass in Release, **AddressSanitizer + UBSan** and **ThreadSanitizer** builds, with zero sanitizer reports. The GCC 11 TSan false positive on `condition_variable::wait_for` and its workaround are described in [DEVLOG §6](docs/DEVLOG.md#6-threadsanitizer가-경고-450개를-냈다-도구-버그-확인과-우회).
+All 133 C++ tests pass in Release (with and without TLS), **AddressSanitizer + UBSan** and **ThreadSanitizer** builds, with zero sanitizer reports. The GCC 11 TSan false positive on `condition_variable::wait_for` and its workaround are described in [DEVLOG §6](docs/DEVLOG.md#6-threadsanitizer가-경고-450개를-냈다-도구-버그-확인과-우회).
 
 All tests run with `ctest` alone — no external broker or server. The MQTT integration tests use an in-process broker (`tests/support/FakeMqttBroker`) that speaks real MQTT 3.1.1 over TCP.
 
@@ -202,6 +208,8 @@ All tests run with `ctest` alone — no external broker or server. The MQTT inte
 |---|---|
 | `fsync_run/` | Raw output of the measurement above: `sync_log.csv` (901 sets), `segments.csv`, first ch0 segment (`.h264` + `.frames.csv`), sensor CSVs, `run_summary.json`, verification results |
 | `freerun_run/` | Control experiment output (verification FAILS) |
+| `recovery_run/` | 1080p run where ch1 loses its link for 2 s: events, summary, verification |
+| `mosaic_frame.png` | One frame of `scripts/preview_mosaic.py` |
 | `status_report.json` | One `DeviceStatus` document actually received by the server (input to the Python contract tests) |
 
 ## 6. Project layout
@@ -219,12 +227,93 @@ src/
   app/       config, CLI, RecordingController, StatusAggregator, Application (composition root), main
 tests/       unit/, integration/, support/ (fake broker, NAL parser)
 server/      openapi.yaml, status_server.py, Dockerfile, contract tests
-scripts/     verify_sync.py, inspect_h264.py, smoke_test.py, run_demo.sh, run_tests.sh, send_command.sh
+scripts/     verify_sync.py, inspect_h264.py, smoke_test.py, test_real_broker.sh, preview_mosaic.py,
+             align_sensors.py, run_demo.sh, run_tests.sh, send_command.sh
+docker/      Mosquitto, Prometheus and Grafana configuration
 ```
 
 ## 7. Known limitations
 
 - **Linux only**: uses POSIX sockets. On Windows, run it in WSL2 or Docker.
-- **Raw H.264, no container**: avoids a libavformat dependency within the assignment scope. Frame-accurate timing lives in `.frames.csv`. To wrap in MP4, e.g. `ffmpeg -r 30 -i ch0_seg000000.h264 -c copy out.mp4`
+- **MP4 and crashes**: the MP4 index is written when a segment closes, so a crash leaves the current segment unplayable. Raw `.h264` (the default) stays decodable up to the cut.
 - **MQTT publishes at QoS 0, subscribes at QoS 1**: command acks are matched by request ID, so if an ack is lost the controller re-sends the request. Rationale in DESIGN.md §9.3.
-- **Docker setup not verified**: the development environment (WSL) had no Docker, so the full compose stack was never started. Its components (collector binary, `status_server.py`, MQTT protocol) were each verified by the tests above and `run_demo.sh`.
+- **Docker not run**: the development environment had no Docker, so the compose stack has never been started. Its components are verified individually, and the `docker-e2e` CI job is written to test the whole stack, but that job has not run yet either. The Grafana dashboard is only syntax-checked.
+- **No real camera tested**: the V4L2 backend was written without hardware. Everything above the ioctl layer is tested with a fake device, and a missing device is tested for real; expect driver-specific adjustments.
+
+## 8. Additional features
+
+Not required by the assignment. Each one is added behind an existing interface; see [DESIGN.md §15](docs/DESIGN.md#15-과제-범위를-넘어-추가한-기능).
+
+### Channel recovery
+`ChannelSupervisor` reports a channel as down after `health.stallTimeoutMs` without frames and calls `reconnect()` with exponential backoff until frames actually resume. Other channels keep recording; the sets just miss that channel. State changes go to `gmsl/<deviceId>/event`, and each channel's state, attempts and downtime appear in status reports.
+
+```bash
+scripts/send_command.sh inject_link_failure '{"channel":1,"seconds":2}'
+```
+
+### MP4 output
+```bash
+./build/src/gmsl_collector --container mp4 --output output --duration 10 --no-mqtt --no-status
+```
+
+### Disk limits
+Over the limit, the oldest segment is deleted on all channels together, so what remains is always a synchronized recording. The newest segment is never deleted. Incomplete `.part` files from a crashed run are removed at startup.
+
+```json
+{ "storage": { "maxTotalMB": 10000, "minFreeMB": 2000 } }
+```
+
+### Prometheus and Grafana
+```json
+{ "metrics": { "enabled": true, "bindAddress": "127.0.0.1", "port": 9100 } }
+```
+
+```bash
+curl -s http://localhost:9100/metrics
+```
+
+```bash
+mkdir -p output-docker && HOST_UID=$(id -u) HOST_GID=$(id -g) docker compose --profile monitoring up --build
+```
+
+Grafana runs at http://localhost:3000 with the dashboard "GMSL Collector"; Prometheus at http://localhost:9090.
+
+### TLS and authentication
+TLS needs OpenSSL 3 and a separate build option. Without it, TLS settings are rejected at startup.
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGMSL_ENABLE_TLS=ON
+```
+
+```json
+{
+  "mqtt": { "host": "broker.example", "port": 8883, "username": "rig1", "password": "...",
+            "tls": { "enabled": true, "caFile": "ca.crt", "certFile": "", "keyFile": "" } },
+  "status": { "baseUrl": "https://status.example", "caFile": "ca.crt", "authToken": "..." }
+}
+```
+
+The status server takes `--auth-token`, `--tls-cert` and `--tls-key` (or `STATUS_AUTH_TOKEN`, `STATUS_TLS_CERT`, `STATUS_TLS_KEY`). Secrets appear as `***` in `config_used.json` and `run_summary.json`.
+
+### Real cameras (V4L2)
+```json
+{ "video": { "backend": "v4l2", "channels": 4,
+             "v4l2Devices": ["/dev/video0", "/dev/video1", "/dev/video2", "/dev/video3"],
+             "v4l2PixelFormat": "uyvy" } }
+```
+
+Frame sync comes from the deserializer's FSYNC, which its driver must configure. A device missing at startup is retried, so the collector can start before a camera is attached. **Not yet tested on real hardware.**
+
+### Analysis tools
+```bash
+python3 scripts/preview_mosaic.py output --segment 0
+```
+
+```bash
+python3 scripts/align_sensors.py output --max-dt-ms imu0=10
+```
+
+`preview_mosaic.py` tiles one segment of every channel into a video; the white boxes move in step, so sync is visible. `align_sensors.py` attaches the nearest sample of each sensor to every frame set.
+
+### Continuous integration
+[.github/workflows/ci.yml](.github/workflows/ci.yml) builds with Ubuntu packages and runs all tests, the smoke test, the real broker test, decoding with ffmpeg, a TLS build, ASan and TSan builds, and the Docker stack end to end.

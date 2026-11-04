@@ -16,11 +16,17 @@ if(NOT nlohmann_json_FOUND)
     FetchContent_MakeAvailable(nlohmann_json)
 endif()
 
+# --- OpenSSL (optional: MQTT over TLS, HTTPS) ---------------------------------
+if(GMSL_ENABLE_TLS)
+    find_package(OpenSSL 3.0 REQUIRED COMPONENTS SSL Crypto)
+endif()
+
 # --- cpp-httplib (HTTP status reporting client; test server) ----------------
 find_package(httplib 0.14 QUIET)
 if(NOT httplib_FOUND)
     message(STATUS "cpp-httplib not found on system -> fetching v0.18.1")
     set(HTTPLIB_USE_OPENSSL_IF_AVAILABLE OFF CACHE BOOL "" FORCE)
+    set(HTTPLIB_REQUIRE_OPENSSL ${GMSL_ENABLE_TLS} CACHE BOOL "" FORCE)
     set(HTTPLIB_USE_ZLIB_IF_AVAILABLE    OFF CACHE BOOL "" FORCE)
     set(HTTPLIB_USE_BROTLI_IF_AVAILABLE  OFF CACHE BOOL "" FORCE)
     FetchContent_Declare(httplib

@@ -35,7 +35,7 @@ struct CameraSimConfig {
     std::uint64_t seed{1};
 };
 
-class SimulatedGmslCamera final : public ICameraSource {
+class SimulatedGmslCamera final : public ICameraSource, public ILinkFaultInjector {
 public:
     /// `trigger` is required in Fsync mode and ignored in FreeRun mode.
     SimulatedGmslCamera(CameraSimConfig config, const IClock& clock, ITriggerSource* trigger,
@@ -46,7 +46,9 @@ public:
     void start(IFrameSink& sink) override;
     void stop() override;
     void setFrameRate(double fps) override;
+    bool reconnect() override;
     CameraStats stats() const override;
+    void injectLinkFailure(TimestampNs duration) override;
 
 private:
     void run();
@@ -67,6 +69,9 @@ private:
     std::atomic<std::uint64_t> delivered_{0};
     std::atomic<std::uint64_t> lost_{0};
     std::atomic<std::uint64_t> missed_{0};
+    std::atomic<TimestampNs> lastDelivery_{0};
+    std::atomic<bool> linkDown_{false};
+    std::atomic<TimestampNs> linkRestorableAt_{0};
 };
 
 }  // namespace gmsl

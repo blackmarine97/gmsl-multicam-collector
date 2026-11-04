@@ -44,4 +44,13 @@ std::int64_t Histogram::percentile(double p) const {
     return max_;
 }
 
+std::uint64_t Histogram::countAtOrBelow(std::int64_t value) const {
+    std::uint64_t total = 0;
+    for (std::size_t i = 0; i + 1 < buckets_.size(); ++i) {
+        if (static_cast<std::int64_t>(i + 1) * bucketWidth_ > value) break;
+        total += buckets_[i];
+    }
+    return total;
+}
+
 }  // namespace gmsl

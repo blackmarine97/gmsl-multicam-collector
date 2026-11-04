@@ -167,6 +167,31 @@ def main() -> int:
         code = proc.wait(timeout=15)
         checks.check("SIGINT -> graceful exit 0 with summary", code == 0 and (sig_out / "run_summary.json").exists(),
                      f"code {code}")
+
+        print("\n[8] MP4 container")
+        mp4 = work / "mp4"
+        p = subprocess.run([str(args.bin), "--output", str(mp4), "--resolution", "640x360", "--container", "mp4",
+                            "--segment", "1", "--duration", "2.5", "--no-mqtt", "--no-status", "--log-level", "warn"],
+                           capture_output=True, text=True, timeout=60)
+        checks.check("mp4 run exit 0", p.returncode == 0, p.stderr[-120:])
+        code, text = run_script("inspect_h264.py", mp4)
+        checks.check("mp4 segments are well formed", code == 0, text.strip().splitlines()[-1] if text.strip() else "")
+        code, text = run_script("verify_sync.py", mp4)
+        checks.check("mp4 run passes sync verification", code == 0)
+
+        print("\n[9] storage limit")
+        limited = work / "limited"
+        limit_cfg = work / "limit.json"
+        limit_cfg.write_text(json.dumps({"storage": {"maxTotalMB": 1}, "status": {"enabled": False}, "mqtt": {"enabled": False}}))
+        p = subprocess.run([str(args.bin), "--config", str(limit_cfg), "--output", str(limited), "--resolution", "1280x720",
+                            "--segment", "1", "--duration", "8", "--log-level", "warn"], capture_output=True, text=True, timeout=60)
+        video_bytes = sum(f.stat().st_size for f in limited.glob("ch*/*.h264"))
+        checks.check("video stays near the 1 MB limit", p.returncode == 0 and video_bytes <= 1_300_000, f"{video_bytes} bytes")
+        checks.check("old segments were deleted", (limited / "deleted_segments.csv").exists())
+        code, text = run_script("verify_sync.py", limited)
+        checks.check("verification understands deleted segments", code == 0)
+        code, text = run_script("inspect_h264.py", limited)
+        checks.check("remaining segments are intact", code == 0, text.strip().splitlines()[-1] if text.strip() else "")
     finally:
         server.terminate()
         server.wait(timeout=5)

@@ -39,7 +39,22 @@ void SimulatedGmslCamera::setFrameRate(double fps) {
     fps_.store(fps);
 }
 
-CameraStats SimulatedGmslCamera::stats() const { return {delivered_.load(), lost_.load(), missed_.load()}; }
+CameraStats SimulatedGmslCamera::stats() const {
+    return {delivered_.load(), lost_.load(), missed_.load(), lastDelivery_.load()};
+}
+
+void SimulatedGmslCamera::injectLinkFailure(TimestampNs duration) {
+    linkRestorableAt_.store(clock_.now() + duration);
+    linkDown_.store(true);
+    LOG_WARN("camera", "ch" << config_.channel << " link failure injected for " << nsToMs(duration) << " ms");
+}
+
+bool SimulatedGmslCamera::reconnect() {
+    if (!linkDown_.load()) return true;
+    if (clock_.now() < linkRestorableAt_.load()) return false;
+    linkDown_.store(false);
+    return true;
+}
 
 TimestampNs SimulatedGmslCamera::sampleJitter() {
     if (config_.jitterStdNs <= 0) return 0;
@@ -88,7 +103,7 @@ void SimulatedGmslCamera::run() {
         const TimestampNs captureTs = *exposure + config_.sensorOffsetNs + sampleJitter();
         const std::uint64_t seq = sequence++;
 
-        if (config_.dropProbability > 0.0 && unit(rng_) < config_.dropProbability) {
+        if (linkDown_.load() || (config_.dropProbability > 0.0 && unit(rng_) < config_.dropProbability)) {
             lost_.fetch_add(1);
             continue;
         }
@@ -108,6 +123,7 @@ void SimulatedGmslCamera::run() {
         if (!running_.load()) break;
         frame.arrivalTsNs = clock_.now();
 
+        lastDelivery_.store(frame.arrivalTsNs);
         delivered_.fetch_add(1);
         sink_->onFrame(std::move(frame));
     }

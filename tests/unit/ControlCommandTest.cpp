@@ -112,3 +112,26 @@ TEST(ControlCommand, AckJsonContainsCorrelationId) {
     EXPECT_EQ(ack.at("command"), "ping");
     EXPECT_EQ(ack.at("ok"), true);
 }
+
+/// Regression: these escaped parseControlCommand / the ack serializer as
+/// exceptions, so the sender never received any reply.
+TEST(ControlCommandParse, HostilePayloadsAlwaysYieldASerializableError) {
+    for (const char* bad : {R"({"command":"x","params":{"v":1e400}})", "{\"command\":\"\xff\"}", "\xff", R"({"id":1e400,"command":"x"})"}) {
+        const auto parsed = parseControlCommand(bad);
+        ASSERT_TRUE(std::holds_alternative<std::string>(parsed)) << bad;
+        ControlCommand cmd;
+        cmd.name = "<invalid>";
+        const auto payload = toAckPayload(cmd, CommandResult::failure(std::get<std::string>(parsed)));
+        EXPECT_EQ(nlohmann::json::parse(payload).at("ok"), false) << bad;
+    }
+}
+
+TEST(CommandDispatcher, BitrateMustBeAnIntegerInIntRange) {
+    FakeControl control;
+    CommandDispatcher d;
+    registerRecordingCommands(d, control);
+    for (double kbps : {1e30, -1e30, 5000.9}) {
+        EXPECT_FALSE(d.dispatch({"", "set_bitrate", {{"kbps", kbps}}}).ok) << kbps;
+        EXPECT_EQ(control.lastBitrate, 0) << "must not reach the controller: " << kbps;
+    }
+}

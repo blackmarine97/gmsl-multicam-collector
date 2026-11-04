@@ -27,6 +27,9 @@ public:
     void start();
     void stop();
     void setSegmentDuration(TimestampNs duration);
+    /// Follows the video recording state: off closes the open files and discards
+    /// samples (the live values for status reports come from SensorSnapshotCache).
+    void setRecording(bool enabled);
 
     std::uint64_t samplesWritten() const { return written_.load(); }
     std::uint64_t samplesDropped() const { return queue_.droppedCount(); }
@@ -40,9 +43,11 @@ private:
 
     void run();
     void write(const SensorSample& sample);
+    void closeFiles();
 
     std::filesystem::path root_;
     std::atomic<TimestampNs> segmentDuration_;
+    std::atomic<bool> recording_{true};
     BoundedQueue<SensorSample> queue_;
     std::map<std::string, OpenFile> files_;  // worker-thread only
     std::thread thread_;

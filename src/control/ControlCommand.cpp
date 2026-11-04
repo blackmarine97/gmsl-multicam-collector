@@ -8,7 +8,8 @@ std::variant<ControlCommand, std::string> parseControlCommand(std::string_view p
     nlohmann::json j;
     try {
         j = nlohmann::json::parse(payload);
-    } catch (const nlohmann::json::parse_error& e) {
+    } catch (const nlohmann::json::exception& e) {
+        // Not only parse_error: a number like 1e400 throws out_of_range.
         return std::string("invalid JSON: ") + e.what();
     }
     if (!j.is_object()) return std::string("command must be a JSON object");
@@ -34,6 +35,11 @@ std::variant<ControlCommand, std::string> parseControlCommand(std::string_view p
 nlohmann::json toAckJson(const ControlCommand& cmd, const CommandResult& result) {
     return {{"id", cmd.requestId}, {"command", cmd.name}, {"ok", result.ok}, {"message", result.message},
             {"data", result.data}};
+}
+
+std::string toAckPayload(const ControlCommand& cmd, const CommandResult& result) {
+    // Parser error messages quote the raw input, which may not be valid UTF-8.
+    return toAckJson(cmd, result).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 }
 
 void CommandDispatcher::registerHandler(const std::string& name, std::unique_ptr<ICommandHandler> handler) {

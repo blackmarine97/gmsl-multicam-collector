@@ -96,3 +96,22 @@ TEST(SensorRecorder, WritesCsvWithHeaderAndRotates) {
     EXPECT_EQ(rows, 100);
     std::filesystem::remove_all(dir);
 }
+
+/// Regression: stop_recording used to stop the video only; sensor files kept growing.
+TEST(SensorRecorder, FollowsRecordingStateAndNeverReusesAnIndex) {
+    const auto dir = std::filesystem::temp_directory_path() / "gmsl_sensor_toggle_test";
+    std::filesystem::remove_all(dir);
+    SensorRecorder rec(dir, 3600 * kNsPerSec, 512);
+    rec.start();
+    SimulatedAccelerometer imu("imu0", 100.0, 1);
+    for (int i = 0; i < 10; ++i) rec.onSample(imu.read(i * 10 * kNsPerMs));
+    rec.setRecording(false);
+    for (int i = 10; i < 20; ++i) rec.onSample(imu.read(i * 10 * kNsPerMs));  // discarded
+    rec.setRecording(true);
+    for (int i = 20; i < 25; ++i) rec.onSample(imu.read(i * 10 * kNsPerMs));
+    rec.stop();
+    EXPECT_EQ(rec.samplesWritten(), 15u);
+    EXPECT_TRUE(std::filesystem::exists(dir / "sensors/imu0_seg000000.csv"));
+    EXPECT_TRUE(std::filesystem::exists(dir / "sensors/imu0_seg000001.csv"));
+    std::filesystem::remove_all(dir);
+}

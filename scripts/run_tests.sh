@@ -22,6 +22,13 @@ echo "== status server contract tests (Python)"
 echo "== end-to-end smoke test (Python, real processes)"
 python3 "$ROOT/scripts/smoke_test.py" --bin "$BUILD/src/gmsl_collector"
 
+if command -v mosquitto > /dev/null; then
+    echo "== real MQTT broker"
+    bash "$ROOT/scripts/test_real_broker.sh" "$BUILD/src/gmsl_collector"
+else
+    echo "== real MQTT broker: skipped (mosquitto not installed)"
+fi
+
 if [[ "${1:-}" == "--sanitize" ]]; then
     echo "== AddressSanitizer + UBSan"
     cmake -S "$ROOT" -B "$BUILD-asan" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DGMSL_ENABLE_SANITIZERS=ON >/dev/null

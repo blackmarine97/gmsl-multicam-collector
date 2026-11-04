@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <mutex>
 #include <string>
 
@@ -28,10 +29,13 @@ class SegmentManifest {
 public:
     explicit SegmentManifest(const std::filesystem::path& file);
     void append(const SegmentEntry& entry);
+    /// Called after each append, outside the lock. Set before recording starts.
+    void onAppend(std::function<void(const SegmentEntry&)> handler) { onAppend_ = std::move(handler); }
 
 private:
     std::mutex mutex_;
     std::ofstream out_;
+    std::function<void(const SegmentEntry&)> onAppend_;
 };
 
 }  // namespace gmsl

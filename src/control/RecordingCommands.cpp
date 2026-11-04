@@ -1,5 +1,6 @@
 #include "control/RecordingCommands.hpp"
 
+#include <cmath>
 #include <functional>
 #include <optional>
 
@@ -123,7 +124,10 @@ void registerRecordingCommands(CommandDispatcher& dispatcher, IRecordingControl&
                                         [&control](double v) { return control.setSegmentDuration(v); }));
     dispatcher.registerHandler(
         "set_bitrate", std::make_unique<NumericSetter>("kbps", "change encoder bitrate (applies at next segment)",
-                                                       [&control](double v) {
+                                                       [&control](double v) -> std::string {
+                                                           // Checked first: casting 1e30 to int is undefined behavior.
+                                                           if (v != std::floor(v) || std::fabs(v) > 1e9)
+                                                               return "kbps must be an integer";
                                                            return control.setBitrate(static_cast<int>(v));
                                                        }));
     dispatcher.registerHandler("force_keyframe", std::make_unique<ForceKeyframe>(control));

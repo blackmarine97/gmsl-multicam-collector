@@ -33,7 +33,7 @@ jobs:
       - name: Decode every segment with a real decoder
         run: |
           build/src/gmsl_collector --output decode --resolution 640x360 --segment 1 --duration 4 --no-mqtt --no-status --log-level warn
-          for f in decode/ch*/*.h264; do ffmpeg -v error -xerror -i "$f" -f null -; done
+          for f in decode/run_*/ch*/*.h264; do ffmpeg -v error -xerror -i "$f" -f null -; done
 
   tls:
     runs-on: ubuntu-22.04

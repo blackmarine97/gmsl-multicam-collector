@@ -1,5 +1,6 @@
 #include "storage/SegmentRetention.hpp"
 
+#include <fstream>
 #include <system_error>
 
 #include "core/Logger.hpp"
@@ -11,11 +12,25 @@ SegmentRetention::SegmentRetention(std::filesystem::path root, RetentionPolicy p
           return static_cast<std::uint64_t>(std::filesystem::space(p).available);
       }) {}
 
+void SegmentRetention::addPreviousRun(const std::filesystem::path& runRoot) {
+    std::lock_guard lock(mutex_);
+    const std::size_t run = previousRuns_.size();
+    previousRuns_.push_back(runRoot);
+    for (auto& entry : SegmentManifest::load(runRoot / "segments.csv")) {
+        const auto relative = std::filesystem::path(entry.file).lexically_normal();
+        const bool escapes = relative.is_absolute() || *relative.begin() == "..";
+        std::error_code ec;
+        if (escapes || !std::filesystem::exists(runRoot / relative, ec)) continue;  // already deleted
+        stats_.retainedBytes += entry.bytes;
+        segments_[{run, entry.index}].push_back(std::move(entry));
+    }
+}
+
 void SegmentRetention::onSegmentClosed(const SegmentEntry& entry) {
     std::lock_guard lock(mutex_);
-    byIndex_[entry.index].push_back(entry);
+    segments_[{previousRuns_.size(), entry.index}].push_back(entry);
     stats_.retainedBytes += entry.bytes;
-    while (byIndex_.size() > 1 && overLimit()) deleteOldest();
+    while (segments_.size() > 1 && overLimit()) deleteOldest();
 }
 
 bool SegmentRetention::overLimit() const {
@@ -31,34 +46,43 @@ bool SegmentRetention::overLimit() const {
 }
 
 void SegmentRetention::deleteOldest() {
-    const auto oldest = byIndex_.begin();
-    if (!deletedLog_.is_open()) {
-        const auto logPath = root_ / "deleted_segments.csv";
-        const bool isNew = !std::filesystem::exists(logPath);
-        deletedLog_.open(logPath, std::ios::app);
-        if (isNew) deletedLog_ << "file,index,bytes\n";
-    }
+    const auto oldest = segments_.begin();
+    const SegmentKey key = oldest->first;
+    const bool isPrevious = key.run < previousRuns_.size();
+    const std::filesystem::path root = isPrevious ? previousRuns_[key.run] : root_;
+
+    const auto logPath = root / "deleted_segments.csv";
+    const bool isNew = !std::filesystem::exists(logPath);
+    std::ofstream deletedLog(logPath, std::ios::app);
+    if (isNew) deletedLog << "file,index,bytes\n";
     for (const auto& entry : oldest->second) {
-        std::filesystem::path media = root_ / entry.file;
+        std::filesystem::path media = root / entry.file;
         std::error_code ec;
         std::filesystem::remove(media, ec);
         if (ec) LOG_WARN("retention", "cannot delete " << media.string() << ": " << ec.message());
         std::filesystem::remove(media.replace_extension(".frames.csv"), ec);
-        deletedLog_ << entry.file << ',' << entry.index << ',' << entry.bytes << '\n';
+        deletedLog << entry.file << ',' << entry.index << ',' << entry.bytes << '\n';
         stats_.retainedBytes -= entry.bytes;
         stats_.bytesDeleted += entry.bytes;
     }
-    deletedLog_.flush();
+    deletedLog.close();
     ++stats_.segmentsDeleted;
-    LOG_INFO("retention", "deleted segment " << oldest->first << " on " << oldest->second.size() << " channel(s)");
-    byIndex_.erase(oldest);
+    LOG_INFO("retention", "deleted segment " << key.index << " on " << oldest->second.size() << " channel(s) in "
+                                             << root.filename().string());
+    segments_.erase(oldest);
 
-    // Sensor files older than the oldest remaining video no longer belong to anything.
-    if (byIndex_.empty() || byIndex_.begin()->second.empty()) return;
+    if (segments_.empty()) return;
+    const auto& next = *segments_.begin();
     std::error_code ec;
-    const auto cutoff = std::filesystem::last_write_time(root_ / byIndex_.begin()->second.front().file, ec);
+    if (next.first.run != key.run) {
+        // Logs and sensor data of a run without video would otherwise pile up without limit.
+        if (isPrevious) std::filesystem::remove_all(root, ec);
+        return;
+    }
+    // Sensor files older than the oldest remaining video no longer belong to anything.
+    const auto cutoff = std::filesystem::last_write_time(root / next.second.front().file, ec);
     if (ec) return;
-    for (const auto& item : std::filesystem::directory_iterator(root_ / "sensors", ec)) {
+    for (const auto& item : std::filesystem::directory_iterator(root / "sensors", ec)) {
         std::error_code itemEc;
         if (item.last_write_time(itemEc) < cutoff && !itemEc) std::filesystem::remove(item.path(), itemEc);
     }

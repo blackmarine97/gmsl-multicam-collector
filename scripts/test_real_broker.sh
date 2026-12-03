@@ -131,7 +131,7 @@ else
     https_run() {  # https_run <name> <token> <ca file>; prints the exit code and reporting stats
         printf '{"status":{"baseUrl":"https://localhost:18443","caFile":"%s","authToken":"%s","intervalSec":0.3},"mqtt":{"enabled":false}}' "$3" "$2" > "$1.json"
         "$BIN" --config "$1.json" --device-id "$DEVICE" --output "$1" --resolution 320x240 --channels 1 --duration 1.5 --log-level error > "$1.log" 2>&1
-        echo "exit=$? $(python3 -c "import json;print(json.load(open('$1/run_summary.json'))['statusReporting'])" 2>&1)"
+        echo "exit=$? $(python3 -c "import json;print(json.load(open(__import__('glob').glob('$1/run_*/run_summary.json')[0]))['statusReporting'])" 2>&1)"
     }
     GOOD="$(https_run hgood s3cret "$WORK/ca.crt")"
     check "reports accepted" "$GOOD" "'failed': 0"

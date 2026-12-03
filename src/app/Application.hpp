@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <filesystem>
 #include <memory>
 #include <vector>
 
@@ -21,6 +22,7 @@
 #include "sensor/SensorSampler.hpp"
 #include "storage/ChannelRecorder.hpp"
 #include "storage/RecordingDispatcher.hpp"
+#include "storage/RunDirectory.hpp"
 #include "storage/SegmentManifest.hpp"
 #include "storage/SegmentRetention.hpp"
 #include "storage/SegmentScheduler.hpp"
@@ -57,6 +59,8 @@ public:
     int run(const std::atomic<bool>& stopRequested);
 
     const AppConfig& config() const { return config_; }
+    /// Where this run records: a new directory inside config().outputDir.
+    const std::filesystem::path& runDirectory() const { return runDir_->path(); }
     IRecordingControl& control() { return *controller_; }
     SyncReport syncReport() const { return syncMonitor_->snapshot(); }
     nlohmann::json status() { return aggregator_->collectStatus(); }
@@ -76,6 +80,7 @@ private:
     bool started_{false};
     bool stopped_{false};
 
+    std::unique_ptr<RunDirectory> runDir_;  // first member: its lock outlives everything that writes
     std::shared_ptr<FrameBufferPool> pool_;
     std::unique_ptr<FsyncTriggerGenerator> trigger_;
     std::vector<std::unique_ptr<ICameraSource>> cameras_;

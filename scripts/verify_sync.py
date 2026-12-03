@@ -24,6 +24,8 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
+from run_dir import resolve_run
+
 HIST_EDGES_US = [0, 250, 500, 750, 1000, 1250, 1500, 1750, 2000]
 
 
@@ -55,7 +57,7 @@ def main() -> int:
     ap.add_argument("--json", type=Path, help="write machine-readable report here")
     args = ap.parse_args()
 
-    out: Path = args.output_dir
+    out: Path = resolve_run(args.output_dir)
     sync_path = out / "sync_log.csv"
     if not sync_path.exists():
         print(f"error: {sync_path} not found", file=sys.stderr)

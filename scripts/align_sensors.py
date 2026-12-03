@@ -21,6 +21,8 @@ import re
 import sys
 from pathlib import Path
 
+from run_dir import resolve_run
+
 
 def load_sensors(sensor_dir: Path) -> dict[str, tuple[list[str], list[int], list[list[str]]]]:
     """sensor id -> (field names, sorted timestamps, value rows), across all its segment files."""
@@ -60,6 +62,7 @@ def main() -> int:
     ap.add_argument("--out", type=Path)
     ap.add_argument("--max-dt-ms", default="", help="limits per sensor, e.g. imu0=10,temp0=1000")
     args = ap.parse_args()
+    args.output_dir = resolve_run(args.output_dir)
 
     sync_log = args.output_dir / "sync_log.csv"
     sensors = load_sensors(args.output_dir / "sensors")

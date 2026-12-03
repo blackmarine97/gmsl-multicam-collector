@@ -123,3 +123,38 @@ TEST(SegmentRetention, RemovesStalePartFilesOnly) {
     EXPECT_TRUE(f.exists("ch0/b.h264"));
     EXPECT_EQ(SegmentRetention::removeStaleParts(f.root / "missing"), 0u);
 }
+
+TEST(SegmentRetention, PreviousRunsAreDeletedFirstAndCountTowardsTheLimit) {
+    Fixture f("gmsl_retention_runs");
+    Fixture old("gmsl_retention_runs_old");
+    {
+        SegmentManifest m(old.root / "segments.csv");
+        for (std::uint64_t i = 0; i < 2; ++i)
+            for (int ch = 0; ch < 2; ++ch) m.append(old.segment(ch, i, 200));
+    }
+    SegmentRetention r(f.root, {1000, 0});
+    r.addPreviousRun(old.root);
+    EXPECT_EQ(r.stats().retainedBytes, 800u);
+
+    r.onSegmentClosed(f.segment(0, 0, 400));  // 1200 > 1000: the oldest old segment goes
+    EXPECT_FALSE(old.exists("ch0/ch0_seg0.h264"));
+    EXPECT_FALSE(old.exists("ch1/ch1_seg0.h264"));
+    EXPECT_TRUE(old.exists("ch0/ch0_seg1.h264"));
+    EXPECT_TRUE(old.exists("deleted_segments.csv"));
+    EXPECT_FALSE(f.exists("deleted_segments.csv"));
+
+    r.onSegmentClosed(f.segment(0, 1, 400));  // 1200 again: the old run is now empty
+    EXPECT_FALSE(fs::exists(old.root)) << "a run without video is removed completely";
+    EXPECT_TRUE(f.exists("ch0/ch0_seg0.h264"));
+    EXPECT_EQ(r.stats().retainedBytes, 800u);
+}
+
+TEST(SegmentRetention, PreviousRunManifestCannotPointOutsideItsRun) {
+    Fixture f("gmsl_retention_escape");
+    fs::create_directories(f.root / "run");
+    std::ofstream(f.root / "victim.h264") << "x";
+    std::ofstream(f.root / "run/segments.csv") << "header\n0,0,../victim.h264,1,100,0,0,0,0,1\n";
+    SegmentRetention r(f.root / "now", {1, 0});
+    r.addPreviousRun(f.root / "run");
+    EXPECT_EQ(r.stats().retainedBytes, 0u);
+}

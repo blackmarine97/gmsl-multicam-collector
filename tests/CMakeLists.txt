@@ -16,6 +16,7 @@ add_executable(gmsl_unit_tests
     unit/ChannelSupervisorTest.cpp
     unit/Mp4WriterTest.cpp
     unit/SegmentRetentionTest.cpp
+    unit/RunDirectoryTest.cpp
     unit/PrometheusFormatTest.cpp
     unit/DeviceCameraTest.cpp
     unit/SegmentSchedulerTest.cpp

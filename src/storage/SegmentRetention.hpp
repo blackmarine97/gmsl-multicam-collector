@@ -2,7 +2,6 @@
 
 #include <cstdint>
 #include <filesystem>
-#include <fstream>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -26,6 +25,8 @@ struct RetentionStats {
 /// Keeps a long-running recorder from filling the disk: when a limit is exceeded
 /// it deletes the oldest segment index on ALL channels at once, so what remains
 /// is always a synchronized set of recordings. The newest index is never deleted.
+/// Earlier runs can be added; they are deleted before anything of the current run,
+/// and a run's directory goes once its last segment is gone.
 /// Deleted files are listed in deleted_segments.csv, which is how
 /// scripts/verify_sync.py tells them apart from files that went missing.
 class SegmentRetention {
@@ -35,6 +36,9 @@ public:
     /// `probe` defaults to the real filesystem; tests inject a fake.
     SegmentRetention(std::filesystem::path root, RetentionPolicy policy, FreeSpaceProbe probe = {});
 
+    /// Adds the segments of an earlier run. Call oldest run first, before recording starts.
+    void addPreviousRun(const std::filesystem::path& runRoot);
+
     /// Thread-safe; called by channel recorder threads as segments close.
     void onSegmentClosed(const SegmentEntry& entry);
     RetentionStats stats() const;
@@ -43,6 +47,12 @@ public:
     static std::size_t removeStaleParts(const std::filesystem::path& root);
 
 private:
+    struct SegmentKey {
+        std::size_t run{0};  // position in previousRuns_, so older runs sort first
+        std::uint64_t index{0};
+        bool operator<(const SegmentKey& o) const { return run != o.run ? run < o.run : index < o.index; }
+    };
+
     bool overLimit() const;
     void deleteOldest();
 
@@ -50,8 +60,8 @@ private:
     const RetentionPolicy policy_;
     const FreeSpaceProbe probe_;
     mutable std::mutex mutex_;
-    std::map<std::uint64_t, std::vector<SegmentEntry>> byIndex_;
-    std::ofstream deletedLog_;
+    std::vector<std::filesystem::path> previousRuns_;  // the current run sorts after all of these
+    std::map<SegmentKey, std::vector<SegmentEntry>> segments_;
     RetentionStats stats_;
 };
 

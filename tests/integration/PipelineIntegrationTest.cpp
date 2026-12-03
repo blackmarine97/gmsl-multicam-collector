@@ -53,8 +53,10 @@ AppConfig smallConfig(const std::string& name) {
 /// and real clock. Verifies the three headline requirements from the output files.
 TEST(PipelineIntegration, FourChannelsSynchronizedEncodedAndSegmented) {
     const AppConfig cfg = smallConfig("gmsl_pipeline_it");
+    std::filesystem::path out;
     {
         Application app(cfg);
+        out = app.runDirectory();
         app.start();
         std::this_thread::sleep_for(3500ms);
         app.stop();
@@ -65,7 +67,6 @@ TEST(PipelineIntegration, FourChannelsSynchronizedEncodedAndSegmented) {
         EXPECT_LE(sync.maxSkewUs, 2000);
         EXPECT_GE(static_cast<double>(sync.completeSets) / static_cast<double>(sync.sets), 0.98);
     }
-    const std::filesystem::path out = cfg.outputDir;
 
     // (1) Sync evidence: recompute skew from raw per-channel timestamps.
     const auto syncRows = readCsv(out / "sync_log.csv");
@@ -122,7 +123,35 @@ TEST(PipelineIntegration, StopRecordingClosesSegmentsWhileCaptureContinues) {
     app.stop();
 
     // Two recording periods -> segment 0 and segment 1 for every channel.
-    const auto rows = readCsv(std::filesystem::path(cfg.outputDir) / "segments.csv");
+    const auto rows = readCsv(app.runDirectory() / "segments.csv");
     EXPECT_EQ(rows.size(), 8u);
     EXPECT_GT(app.syncReport().sets, 45u) << "capture keeps running while not recording";
+}
+
+/// Regression: a restart used to number segments from 0 again in the same directory
+/// and truncate the logs, destroying the previous recording.
+TEST(PipelineIntegration, RestartKeepsThePreviousRecording) {
+    AppConfig cfg = smallConfig("gmsl_restart_it");
+    const auto record = [&] {
+        Application app(cfg);
+        app.start();
+        std::this_thread::sleep_for(800ms);
+        app.stop();
+        return app.runDirectory();
+    };
+    const auto content = [](const std::filesystem::path& p) {
+        std::ifstream in(p, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    const auto first = record();
+    const std::string video = content(first / "ch0/ch0_seg000000.h264");
+    const std::string log = content(first / "sync_log.csv");
+    ASSERT_FALSE(video.empty());
+    ASSERT_FALSE(log.empty());
+
+    const auto second = record();
+    EXPECT_NE(first, second);
+    EXPECT_EQ(content(first / "ch0/ch0_seg000000.h264"), video);
+    EXPECT_EQ(content(first / "sync_log.csv"), log);
+    EXPECT_TRUE(std::filesystem::exists(second / "ch0/ch0_seg000000.h264"));
 }

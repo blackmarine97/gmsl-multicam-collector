@@ -83,7 +83,7 @@ TEST(ChannelRecovery, LinkFailureIsDetectedAndReconnected) {
     EXPECT_EQ(sync.outOfSpecSets, 0u);
     EXPECT_LE(sync.maxSkewUs, 2000);
 
-    const auto tail = lastSetsComplete(cfg.outputDir, 15);
+    const auto tail = lastSetsComplete(app.runDirectory(), 15);
     ASSERT_EQ(tail.size(), 15u);
     // The very last sets may be cut short by shutdown; before that all must be complete.
     for (std::size_t i = 0; i + 3 < tail.size(); ++i) EXPECT_TRUE(tail[i]) << "set -" << (tail.size() - i);

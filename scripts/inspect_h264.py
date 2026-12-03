@@ -18,6 +18,8 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+from run_dir import resolve_run
+
 NAL_NAMES = {1: "slice", 5: "IDR", 6: "SEI", 7: "SPS", 8: "PPS", 9: "AUD"}
 
 
@@ -104,7 +106,8 @@ def main() -> int:
     if len(sys.argv) != 2:
         print(__doc__)
         return 2
-    out = Path(sys.argv[1])
+    out = resolve_run(Path(sys.argv[1]))
+    print(f"Inspecting {out}")
     with open(out / "segments.csv", newline="") as f:
         segments = list(csv.DictReader(f))
     deleted_path = out / "deleted_segments.csv"

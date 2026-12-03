@@ -106,13 +106,15 @@ TEST(HttpStatusIntegration, ApplicationReportsStatusMatchingSchema) {
 TEST(HttpStatusIntegration, RunSummaryKeepsMeasuredRates) {
     StatusServer server;
     AppConfig cfg = config("gmsl_http_summary_it", "http://127.0.0.1:" + std::to_string(server.port()));
+    std::filesystem::path run;
     {
         Application app(cfg);
+        run = app.runDirectory();
         app.start();
         std::this_thread::sleep_for(1300ms);
         app.stop();
     }
-    std::ifstream in(std::filesystem::path(cfg.outputDir) / "run_summary.json");
+    std::ifstream in(run / "run_summary.json");
     const auto summary = nlohmann::json::parse(in);
     const auto& ch0 = summary["video"]["channels"][0];
     EXPECT_GT(ch0["fps"].get<double>(), 20.0);

@@ -17,6 +17,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from run_dir import resolve_run
+
 
 def layout(count: int, width: int, height: int) -> str:
     """xstack layout: a grid as close to square as possible."""
@@ -48,6 +50,7 @@ def main() -> int:
     ap.add_argument("--out", type=Path)
     ap.add_argument("--scale", type=int, default=640, help="width of each tile in pixels")
     args = ap.parse_args()
+    args.output_dir = resolve_run(args.output_dir)
 
     if shutil.which("ffmpeg") is None:
         print("error: ffmpeg not found on PATH", file=sys.stderr)

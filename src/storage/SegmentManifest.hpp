@@ -6,6 +6,7 @@
 #include <functional>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include "core/Clock.hpp"
 
@@ -28,6 +29,8 @@ struct SegmentEntry {
 class SegmentManifest {
 public:
     explicit SegmentManifest(const std::filesystem::path& file);
+    /// Reads a manifest written by an earlier run; malformed rows are skipped.
+    static std::vector<SegmentEntry> load(const std::filesystem::path& file);
     void append(const SegmentEntry& entry);
     /// Called after each append, outside the lock. Set before recording starts.
     void onAppend(std::function<void(const SegmentEntry&)> handler) { onAppend_ = std::move(handler); }

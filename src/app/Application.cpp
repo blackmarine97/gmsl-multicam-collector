@@ -36,8 +36,30 @@ Application::~Application() {
 void Application::build() {
     const auto& v = config_.video;
     const auto& sim = config_.simulation;
-    const std::filesystem::path out = config_.outputDir;
-    std::filesystem::create_directories(out);
+    EncoderSettings enc;
+    enc.width = v.width;
+    enc.height = v.height;
+    enc.fps = v.fps;
+    enc.bitrateKbps = v.bitrateKbps;
+    enc.keyintFrames = std::max(1, static_cast<int>(std::lround(v.keyintSeconds * v.fps)));
+    enc.preset = v.preset;
+    enc.tune = v.tune;
+    enc.profile = v.profile;
+    enc.threads = v.encoderThreads;
+    X264EncoderFactory encoderFactory;
+    {
+        // Fail at startup: otherwise a bad preset/tune/profile only shows up as an
+        // encode error on every frame and the run "succeeds" with no video.
+        // Done before the run directory exists, so a bad setting leaves no empty run behind.
+        auto probe = encoderFactory.create();
+        probe->open(enc);
+        probe->flush();
+    }
+    runDir_ = std::make_unique<RunDirectory>(config_.outputDir);
+    if (const auto stale = SegmentRetention::removeStaleParts(config_.outputDir); stale > 0)
+        LOG_WARN("app", "removed " << stale << " incomplete file(s) from a previous run");
+    runDir_->create();
+    const std::filesystem::path out = runDir_->path();
     const auto channels = static_cast<std::size_t>(v.channels);
 
     // --- capture -----------------------------------------------------------
@@ -86,32 +108,13 @@ void Application::build() {
     // --- encode + storage ----------------------------------------------------
     scheduler_ = std::make_unique<SegmentScheduler>(static_cast<TimestampNs>(v.segmentSeconds * 1e9));
     manifest_ = std::make_shared<SegmentManifest>(out / "segments.csv");
-    if (const auto stale = SegmentRetention::removeStaleParts(out); stale > 0)
-        LOG_WARN("app", "removed " << stale << " incomplete file(s) from a previous run");
-    std::filesystem::remove(out / "deleted_segments.csv");
     if (config_.storage.maxTotalMB > 0 || config_.storage.minFreeMB > 0) {
         constexpr std::uint64_t kMB = 1024 * 1024;
         retention_ = std::make_unique<SegmentRetention>(
             out, RetentionPolicy{config_.storage.maxTotalMB * kMB, config_.storage.minFreeMB * kMB});
+        // Earlier runs count towards the limits too, and are the first to go.
+        for (const auto& run : runDir_->previous()) retention_->addPreviousRun(run);
         manifest_->onAppend([this](const SegmentEntry& e) { retention_->onSegmentClosed(e); });
-    }
-    EncoderSettings enc;
-    enc.width = v.width;
-    enc.height = v.height;
-    enc.fps = v.fps;
-    enc.bitrateKbps = v.bitrateKbps;
-    enc.keyintFrames = std::max(1, static_cast<int>(std::lround(v.keyintSeconds * v.fps)));
-    enc.preset = v.preset;
-    enc.tune = v.tune;
-    enc.profile = v.profile;
-    enc.threads = v.encoderThreads;
-    X264EncoderFactory encoderFactory;
-    {
-        // Fail at startup: otherwise a bad preset/tune/profile only shows up as an
-        // encode error on every frame and the run "succeeds" with no video.
-        auto probe = encoderFactory.create();
-        probe->open(enc);
-        probe->flush();
     }
     std::vector<ChannelRecorder*> recorderPtrs;
     auto makeWriter = [&]() -> std::unique_ptr<ISegmentWriter> {
@@ -234,12 +237,12 @@ void Application::start() {
     if (started_) return;
     started_ = true;
     {
-        std::ofstream cfg(std::filesystem::path(config_.outputDir) / "config_used.json");
+        std::ofstream cfg(runDir_->path() / "config_used.json");
         cfg << config_.toJson().dump(2) << '\n';
     }
     LOG_INFO("app", "starting " << config_.video.channels << "ch " << config_.video.width << 'x' << config_.video.height
                                 << " @" << config_.video.fps << "fps, sync=" << toString(config_.video.syncMode)
-                                << ", output=" << config_.outputDir);
+                                << ", output=" << runDir_->path().string());
 
     // Consumers first so no frame is produced into a stopped stage.
     for (auto& r : recorders_) r->start();
@@ -281,12 +284,13 @@ void Application::stop() {
 
 void Application::writeRunSummary() {
     nlohmann::json summary = aggregator_->collectStatus();
+    summary["runDirectory"] = runDir_->path().filename().string();
     summary["config"] = config_.toJson();
     if (reporter_) {
         const auto r = reporter_->stats();
         summary["statusReporting"] = {{"sent", r.sent}, {"failed", r.failed}, {"lastError", r.lastError}};
     }
-    std::ofstream out(std::filesystem::path(config_.outputDir) / "run_summary.json");
+    std::ofstream out(runDir_->path() / "run_summary.json");
     out << summary.dump(2) << '\n';
 
     const SyncReport s = syncMonitor_->snapshot();

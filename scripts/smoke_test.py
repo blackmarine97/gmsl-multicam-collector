@@ -29,6 +29,8 @@ import time
 import urllib.request
 from pathlib import Path
 
+from run_dir import resolve_run
+
 ROOT = Path(__file__).resolve().parent.parent
 REQUIRED_STATUS_FIELDS = ("deviceId", "timestamp", "uptimeSec", "state", "video", "sync", "sensors", "control")
 
@@ -114,6 +116,7 @@ def main() -> int:
         checks.check("no ERROR log lines", not errors, errors[0] if errors else "")
 
         print("\n[2] output files")
+        out = resolve_run(out)
         for name in ("sync_log.csv", "segments.csv", "run_summary.json", "config_used.json"):
             checks.check(f"{name} exists", (out / name).exists())
         for ch in range(args.channels):
@@ -165,7 +168,7 @@ def main() -> int:
         time.sleep(2.0)
         proc.send_signal(signal.SIGINT)
         code = proc.wait(timeout=15)
-        checks.check("SIGINT -> graceful exit 0 with summary", code == 0 and (sig_out / "run_summary.json").exists(),
+        checks.check("SIGINT -> graceful exit 0 with summary", code == 0 and (resolve_run(sig_out) / "run_summary.json").exists(),
                      f"code {code}")
 
         print("\n[8] MP4 container")
@@ -185,13 +188,27 @@ def main() -> int:
         limit_cfg.write_text(json.dumps({"storage": {"maxTotalMB": 1}, "status": {"enabled": False}, "mqtt": {"enabled": False}}))
         p = subprocess.run([str(args.bin), "--config", str(limit_cfg), "--output", str(limited), "--resolution", "1280x720",
                             "--segment", "1", "--duration", "8", "--log-level", "warn"], capture_output=True, text=True, timeout=60)
-        video_bytes = sum(f.stat().st_size for f in limited.glob("ch*/*.h264"))
+        video_bytes = sum(f.stat().st_size for f in resolve_run(limited).glob("ch*/*.h264"))
         checks.check("video stays near the 1 MB limit", p.returncode == 0 and video_bytes <= 1_300_000, f"{video_bytes} bytes")
-        checks.check("old segments were deleted", (limited / "deleted_segments.csv").exists())
+        checks.check("old segments were deleted", (resolve_run(limited) / "deleted_segments.csv").exists())
         code, text = run_script("verify_sync.py", limited)
         checks.check("verification understands deleted segments", code == 0)
         code, text = run_script("inspect_h264.py", limited)
         checks.check("remaining segments are intact", code == 0, text.strip().splitlines()[-1] if text.strip() else "")
+
+        print("\n[10] restart")
+        first = resolve_run(mp4)
+        before = {p: p.read_bytes() for p in first.rglob("*") if p.is_file()}
+        quick = [str(args.bin), "--output", str(mp4), "--resolution", "640x360", "--no-mqtt", "--no-status", "--log-level", "warn"]
+        p = subprocess.run([*quick, "--duration", "2"], capture_output=True, text=True, timeout=60)
+        checks.check("second run exits 0", p.returncode == 0, p.stderr[-120:])
+        checks.check("first recording is untouched", all(p.exists() and p.read_bytes() == b for p, b in before.items()))
+        checks.check("second run has its own directory", resolve_run(mp4) != first, resolve_run(mp4).name)
+        proc = subprocess.Popen([*quick, "--duration", "4"], stderr=subprocess.PIPE, text=True)
+        time.sleep(1.5)
+        p = subprocess.run([*quick, "--duration", "1"], capture_output=True, text=True, timeout=60)
+        checks.check("second collector on a busy directory is refused", p.returncode == 1 and "in use" in p.stderr)
+        checks.check("the running collector is unaffected", proc.wait(timeout=20) == 0)
     finally:
         server.terminate()
         server.wait(timeout=5)

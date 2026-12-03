@@ -71,15 +71,18 @@ Every config file key is optional; missing keys use the defaults, and command-li
 ### Output layout
 ```
 output/
-├── config_used.json             effective configuration
-├── sync_log.csv                 per-set channel timestamps and skew (raw evidence for sync verification)
-├── segments.csv                 closed segments (channel, index, frames, first/last set_id, starts with keyframe)
-├── ch0/ch0_seg000000.h264       Annex-B H.264 (every segment starts with SPS/PPS/IDR)
-├── ch0/ch0_seg000000.frames.csv per-frame set_id, capture_ts_ns, pts
-├── ch1/ … ch3/
-├── sensors/imu0_seg000000.csv   timestamp_ns,x,y,z (same clock as video)
-└── run_summary.json             full status at shutdown + sync statistics
+└── run_20261203T142251/          one directory per start (UTC), so a restart never overwrites a recording
+    ├── config_used.json             effective configuration
+    ├── sync_log.csv                 per-set channel timestamps and skew (raw evidence for sync verification)
+    ├── segments.csv                 closed segments (channel, index, frames, first/last set_id, starts with keyframe)
+    ├── ch0/ch0_seg000000.h264       Annex-B H.264 (every segment starts with SPS/PPS/IDR)
+    ├── ch0/ch0_seg000000.frames.csv per-frame set_id, capture_ts_ns, pts
+    ├── ch1/ … ch3/
+    ├── sensors/imu0_seg000000.csv   timestamp_ns,x,y,z (same clock as video)
+    └── run_summary.json             full status at shutdown + sync statistics
 ```
+
+The Python tools accept either one run or the whole output directory; for the latter they use the newest run. Only one collector can use an output directory at a time.
 
 ### Full system (Docker)
 
@@ -186,10 +189,10 @@ scripts/run_tests.sh --sanitize
 
 | Suite | Count | Covers |
 |---|---|---|
-| C++ unit (`-L unit`) | 109 | Queue, buffer pool, histogram, sync algorithm (incl. an arrival-order-independence property test), channel supervisor, MP4 muxer, retention, pixel formats, device camera (fake device), Prometheus format, segment scheduler, MQTT codec (byte-exact against the spec), command parsing & dispatch, controller input validation, sensors, x264 (SPS/PPS/IDR), channel recorder, status reporter (backoff), config & CLI |
-| C++ integration (`-L integration`) | 24 | Full pipeline (skew, splitting and bitstream verified from files), channel recovery after a link failure, metrics endpoint, missing V4L2 devices, FSYNC vs free-run, margin under 2× jitter, HTTP reporting (in-process server; capture unaffected when the server is down), MQTT (fake broker over real TCP: command & ack, reconnect & resubscribe, keep-alive, remote control of a running pipeline) |
+| C++ unit (`-L unit`) | 116 | Queue, buffer pool, histogram, sync algorithm (incl. an arrival-order-independence property test), channel supervisor, MP4 muxer, retention, pixel formats, device camera (fake device), Prometheus format, segment scheduler, MQTT codec (byte-exact against the spec), command parsing & dispatch, controller input validation, sensors, x264 (SPS/PPS/IDR), channel recorder, status reporter (backoff), config & CLI |
+| C++ integration (`-L integration`) | 25 | Full pipeline (skew, splitting and bitstream verified from files), channel recovery after a link failure, metrics endpoint, missing V4L2 devices, FSYNC vs free-run, margin under 2× jitter, HTTP reporting (in-process server; capture unaffected when the server is down), MQTT (fake broker over real TCP: command & ack, reconnect & resubscribe, keep-alive, remote control of a running pipeline) |
 | Python | 9 | Status server contract tests (`server/test_status_server.py`) |
-| Python smoke | 33 checks | Whole system with real processes (`scripts/smoke_test.py`): starts the status server and collector as separate processes and checks exit codes, output files, `verify_sync.py`, `inspect_h264.py`, reports received by the server, `run_summary.json`, rejection of invalid config, graceful shutdown on SIGINT, MP4 output and the storage limit |
+| Python smoke | 38 checks | Whole system with real processes (`scripts/smoke_test.py`): starts the status server and collector as separate processes and checks exit codes, output files, `verify_sync.py`, `inspect_h264.py`, reports received by the server, `run_summary.json`, rejection of invalid config, graceful shutdown on SIGINT, MP4 output, the storage limit, and restarts keeping earlier recordings |
 | Real broker | 13 checks, 22 with TLS | `scripts/test_real_broker.sh` against real Mosquitto: commands, events, broker restart, Last Will; a TLS build adds MQTT over TLS and HTTPS, including rejected certificates and tokens |
 
 The smoke test can also be run on its own (defaults: 4ch, 1920×1080, 30 fps, 8 s):
@@ -198,7 +201,7 @@ The smoke test can also be run on its own (defaults: 4ch, 1920×1080, 30 fps, 8 
 python3 scripts/smoke_test.py --bin build/src/gmsl_collector
 ```
 
-All 133 C++ tests pass in Release (with and without TLS), **AddressSanitizer + UBSan** and **ThreadSanitizer** builds, with zero sanitizer reports. The GCC 11 TSan false positive on `condition_variable::wait_for` and its workaround are described in [DEVLOG §6](docs/DEVLOG.md#6-threadsanitizer가-경고-450개를-냈다-도구-버그-확인과-우회).
+All 141 C++ tests pass in Release (with and without TLS), **AddressSanitizer + UBSan** and **ThreadSanitizer** builds, with zero sanitizer reports. The GCC 11 TSan false positive on `condition_variable::wait_for` and its workaround are described in [DEVLOG §6](docs/DEVLOG.md#6-threadsanitizer가-경고-450개를-냈다-도구-버그-확인과-우회).
 
 All tests run with `ctest` alone — no external broker or server. The MQTT integration tests use an in-process broker (`tests/support/FakeMqttBroker`) that speaks real MQTT 3.1.1 over TCP.
 
@@ -237,7 +240,7 @@ docker/      Mosquitto, Prometheus and Grafana configuration
 - **Linux only**: uses POSIX sockets. On Windows, run it in WSL2 or Docker.
 - **MP4 and crashes**: the MP4 index is written when a segment closes, so a crash leaves the current segment unplayable. Raw `.h264` (the default) stays decodable up to the cut.
 - **MQTT publishes at QoS 0, subscribes at QoS 1**: command acks are matched by request ID, so if an ack is lost the controller re-sends the request. Rationale in DESIGN.md §9.3.
-- **Docker not run**: the development environment had no Docker, so the compose stack has never been started. Its components are verified individually, and the `docker-e2e` CI job is written to test the whole stack, but that job has not run yet either. The Grafana dashboard is only syntax-checked.
+- **Docker**: the main stack was run by hand on Docker Desktop with WSL 2 (status reports, MQTT commands, link failure and recovery; a 41-segment recording passed verification with a maximum skew of 982 us). The Prometheus and Grafana containers start, but the dashboard itself has not been checked. The CI job has not been checked.
 - **No real camera tested**: the V4L2 backend was written without hardware. Everything above the ioctl layer is tested with a fake device, and a missing device is tested for real; expect driver-specific adjustments.
 
 ## 8. Additional features
@@ -257,7 +260,7 @@ scripts/send_command.sh inject_link_failure '{"channel":1,"seconds":2}'
 ```
 
 ### Disk limits
-Over the limit, the oldest segment is deleted on all channels together, so what remains is always a synchronized recording. The newest segment is never deleted. Incomplete `.part` files from a crashed run are removed at startup.
+Over the limit, the oldest segment is deleted on all channels together, so what remains is always a synchronized recording. The newest segment is never deleted. Earlier runs count towards the limit and are deleted first; a run directory disappears with its last segment. Incomplete `.part` files from a crashed run are removed at startup.
 
 ```json
 { "storage": { "maxTotalMB": 10000, "minFreeMB": 2000 } }

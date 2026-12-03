@@ -1,5 +1,6 @@
 #include "storage/SegmentManifest.hpp"
 
+#include <sstream>
 #include <stdexcept>
 
 namespace gmsl {
@@ -22,6 +23,23 @@ void SegmentManifest::append(const SegmentEntry& e) {
         out_.flush();  // a crash must not lose the index of already-closed files
     }
     if (onAppend_) onAppend_(e);
+}
+
+std::vector<SegmentEntry> SegmentManifest::load(const std::filesystem::path& file) {
+    std::vector<SegmentEntry> entries;
+    std::ifstream in(file);
+    std::string line;
+    std::getline(in, line);  // header
+    while (std::getline(in, line)) {
+        std::istringstream row(line);
+        SegmentEntry e;
+        char c1 = 0, c2 = 0, c3 = 0;
+        row >> e.channel >> c1 >> e.index >> c2;
+        std::getline(row, e.file, ',');
+        row >> e.frames >> c3 >> e.bytes;
+        if (row && c1 == ',' && c2 == ',' && c3 == ',' && !e.file.empty()) entries.push_back(std::move(e));
+    }
+    return entries;
 }
 
 }  // namespace gmsl

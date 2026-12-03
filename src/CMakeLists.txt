@@ -31,6 +31,7 @@ gmsl_module(gmsl_codec
 
 gmsl_module(gmsl_storage
     SOURCES storage/SegmentScheduler.cpp storage/SegmentManifest.cpp storage/SegmentFileWriter.cpp storage/Mp4SegmentFileWriter.cpp storage/SegmentRetention.cpp
+            storage/RunDirectory.cpp
             storage/ChannelRecorder.cpp storage/RecordingDispatcher.cpp
     DEPS gmsl_core gmsl_sync)
 

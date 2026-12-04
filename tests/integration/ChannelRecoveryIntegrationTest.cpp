@@ -46,6 +46,18 @@ std::vector<bool> lastSetsComplete(const std::filesystem::path& out, std::size_t
     if (complete.size() > count) complete.erase(complete.begin(), complete.end() - static_cast<std::ptrdiff_t>(count));
     return complete;
 }
+
+/// Polls until `done` or `timeout`. Fixed sleeps made the test fail on slow runs
+/// (ThreadSanitizer with tests in parallel); the timeouts only bound a real failure.
+template <typename Predicate>
+bool waitFor(Predicate done, std::chrono::milliseconds timeout) {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (!done()) {
+        if (std::chrono::steady_clock::now() >= deadline) return false;
+        std::this_thread::sleep_for(20ms);
+    }
+    return true;
+}
 }  // namespace
 
 /// One link drops mid-run. The other channels must keep recording, the channel
@@ -54,15 +66,17 @@ TEST(ChannelRecovery, LinkFailureIsDetectedAndReconnected) {
     const AppConfig cfg = config("gmsl_recovery_it");
     Application app(cfg);
     app.start();
-    std::this_thread::sleep_for(700ms);
-    ASSERT_EQ(app.supervisor()->snapshot().at(1).state, ChannelState::Healthy);
+    const auto state = [&](int channel) { return app.supervisor()->snapshot().at(channel).state; };
+    ASSERT_TRUE(waitFor([&] { return state(0) == ChannelState::Healthy && state(1) == ChannelState::Healthy; }, 10s));
 
     ASSERT_EQ(app.faults()->injectLinkFailure(1, 1.0), "");
-    std::this_thread::sleep_for(600ms);
-    EXPECT_EQ(app.supervisor()->snapshot().at(1).state, ChannelState::Down);
-    EXPECT_EQ(app.supervisor()->snapshot().at(0).state, ChannelState::Healthy) << "only the failed channel";
+    // The link stays down until reconnect() succeeds after the 1 s outage, so Down cannot be missed.
+    ASSERT_TRUE(waitFor([&] { return state(1) == ChannelState::Down; }, 10s)) << "stall not detected";
+    EXPECT_EQ(state(0), ChannelState::Healthy) << "only the failed channel";
 
-    std::this_thread::sleep_for(1900ms);
+    ASSERT_TRUE(waitFor([&] { return state(1) == ChannelState::Healthy; }, 15s)) << "channel did not recover";
+    // Complete sets again for the tail check below (15 sets = 0.5 s at 30 fps).
+    std::this_thread::sleep_for(800ms);
     const auto health = app.supervisor()->snapshot().at(1);
     EXPECT_EQ(health.state, ChannelState::Healthy);
     EXPECT_EQ(health.stallEvents, 1u);
@@ -109,7 +123,7 @@ TEST(ChannelRecovery, RemoteCommandTriggersFailureAndEventsArePublished) {
     Application app(cfg);
     app.start();
     ASSERT_TRUE(broker.waitForSubscription("gmsl/rig3/cmd", 3s));
-    std::this_thread::sleep_for(500ms);
+    ASSERT_TRUE(waitFor([&] { return app.supervisor()->snapshot().at(2).state == ChannelState::Healthy; }, 10s));
 
     ASSERT_TRUE(broker.publishToClient("gmsl/rig3/cmd", R"({"id":"f1","command":"inject_link_failure","params":{"channel":2,"seconds":0.3}})"));
     const auto ack = broker.waitForPublish("gmsl/rig3/cmd/ack", 2s);

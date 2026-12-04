@@ -64,6 +64,7 @@ void SegmentRetention::deleteOldest() {
         deletedLog << entry.file << ',' << entry.index << ',' << entry.bytes << '\n';
         stats_.retainedBytes -= entry.bytes;
         stats_.bytesDeleted += entry.bytes;
+        if (!isPrevious && onDeleted_) onDeleted_(entry);
     }
     deletedLog.close();
     ++stats_.segmentsDeleted;

@@ -42,6 +42,10 @@ public:
     /// Thread-safe; called by channel recorder threads as segments close.
     void onSegmentClosed(const SegmentEntry& entry);
     RetentionStats stats() const;
+    /// Called for each file of the current run that is deleted, under the retention lock.
+    /// Files of earlier runs are not reported: their names repeat in the current run.
+    /// Set before recording starts.
+    void onDeleted(std::function<void(const SegmentEntry&)> handler) { onDeleted_ = std::move(handler); }
 
     /// Removes *.part files left behind by a crashed run. Returns how many.
     static std::size_t removeStaleParts(const std::filesystem::path& root);
@@ -63,6 +67,7 @@ private:
     std::vector<std::filesystem::path> previousRuns_;  // the current run sorts after all of these
     std::map<SegmentKey, std::vector<SegmentEntry>> segments_;
     RetentionStats stats_;
+    std::function<void(const SegmentEntry&)> onDeleted_;
 };
 
 }  // namespace gmsl

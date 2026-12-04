@@ -64,5 +64,5 @@ setarch $(uname -m) -R cmake --build build-tsan -j    # 빌드도 setarch 필요
 - **TSan 빌드**: 빌드 중 CMake가 테스트 목록을 얻으려고 테스트 실행 파일을 돌립니다. 이때 ASLR 때문에 TSan이 "unexpected memory mapping"으로 멈추므로 빌드도 `setarch -R`로 실행해야 합니다.
 - **스모크 테스트는 코어 수에 영향을 받을 수 있음**: x264 자동 스레드 수가 코어 수를 따라가서 출력 크기가 달라집니다. 저장 용량 항목은 인코더 1스레드로 고정해 해결했습니다(`87d9acf`). 크기에 기대는 검사를 추가할 때 같은 점을 주의합니다.
 - **`samples/status_report.json`**: Python 테스트가 이 파일을 읽습니다. 상태 JSON 형식을 바꾸면 실제 실행으로 다시 만들어야 합니다(상태 서버를 띄우고 수집기를 25초 실행한 뒤, history에서 `state == "recording"`인 보고를 저장).
-- **CI TSan**: `7e5eb20`에서 TSan 테스트가 한 번 실패했고 다음 실행부터는 통과했습니다. 원인은 확인하지 못했습니다(로그 미확인). 다시 실패하면 로그를 확인합니다.
+- **CI TSan**: `7e5eb20`에서 TSan 테스트가 한 번 실패했습니다. 로컬 TSan에서도 `ChannelRecovery.LinkFailureIsDetectedAndReconnected`가 한 번 실패했고 재현되지 않았습니다. 이 테스트는 정해진 시간만큼 기다린 뒤 상태를 확인했는데, TSan으로 느려진 병렬 실행에서는 그 시간을 넘길 수 있습니다. 상태가 바뀔 때까지 반복 확인하도록 바꿨습니다. 다시 실패하면 로그를 확인합니다.
 - **커밋 작성자**: 기존 커밋은 모두 `Bae <soncb970118@gmail.com>`입니다. 새 PC에서도 이 이메일로 설정해야 GitHub에서 본인 기여로 표시됩니다.

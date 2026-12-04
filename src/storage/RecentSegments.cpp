@@ -1,5 +1,6 @@
 #include "storage/RecentSegments.hpp"
 
+#include <algorithm>
 #include <stdexcept>
 
 namespace gmsl {
@@ -14,6 +15,12 @@ void RecentSegments::add(const SegmentEntry& entry) {
     bytesClosed_ += entry.bytes;
     recent_.push_back(entry);
     if (recent_.size() > capacity_) recent_.pop_front();
+}
+
+void RecentSegments::remove(const std::string& file) {
+    std::lock_guard lock(mutex_);
+    recent_.erase(std::remove_if(recent_.begin(), recent_.end(), [&](const SegmentEntry& e) { return e.file == file; }),
+                  recent_.end());
 }
 
 RecentSegments::Snapshot RecentSegments::snapshot() const {

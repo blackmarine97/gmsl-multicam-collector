@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <deque>
 #include <mutex>
+#include <string>
 #include <vector>
 
 #include "storage/SegmentManifest.hpp"
@@ -25,6 +26,9 @@ public:
 
     /// Thread-safe: every channel recorder closes its own segments.
     void add(const SegmentEntry& entry);
+    /// Drops a file that no longer exists (deleted by the storage limit). The totals stay:
+    /// they count what was saved, not what is left.
+    void remove(const std::string& file);
     Snapshot snapshot() const;
 
 private:

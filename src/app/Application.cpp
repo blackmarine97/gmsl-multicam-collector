@@ -116,6 +116,7 @@ void Application::build() {
         retention_ = std::make_unique<SegmentRetention>(
             out, RetentionPolicy{config_.storage.maxTotalMB * kMB, config_.storage.minFreeMB * kMB});
         // Earlier runs count towards the limits too, and are the first to go.
+        retention_->onDeleted([this](const SegmentEntry& e) { recentSegments_->remove(e.file); });
         for (const auto& run : runDir_->previous()) retention_->addPreviousRun(run);
         manifest_->onAppend([this](const SegmentEntry& e) { retention_->onSegmentClosed(e); });
     }
@@ -243,7 +244,7 @@ void Application::build() {
             [this] { controlChannel_->publishStatus(aggregator_->collectStatus()); });
     }
     if (config_.metrics.enabled)
-        metrics_ =std::make_unique<MetricsServer>(*aggregator_, config_.metrics.bindAddress, config_.metrics.port);
+        metrics_ = std::make_unique<MetricsServer>(*aggregator_, config_.metrics.bindAddress, config_.metrics.port);
 }
 
 void Application::start() {

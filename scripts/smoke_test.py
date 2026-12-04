@@ -191,9 +191,13 @@ def main() -> int:
         print("\n[9] storage limit")
         limited = work / "limited"
         limit_cfg = work / "limit.json"
-        limit_cfg.write_text(json.dumps({"storage": {"maxTotalMB": 1}, "status": {"enabled": False}, "mqtt": {"enabled": False}}))
+        # One encoder thread: x264's auto thread count follows the core count and changes the output
+        # size (8 s was 1.1 MB on 12 cores but 0.7 MB on a 4-core CI runner, so nothing was deleted).
+        # With one thread the size is the same everywhere: about 65 KB/s, so 20 s is ~1.3 MB.
+        limit_cfg.write_text(json.dumps({"storage": {"maxTotalMB": 1}, "video": {"encoderThreads": 1},
+                                         "status": {"enabled": False}, "mqtt": {"enabled": False}}))
         p = subprocess.run([str(args.bin), "--config", str(limit_cfg), "--output", str(limited), "--resolution", "1280x720",
-                            "--segment", "1", "--duration", "8", "--log-level", "warn"], capture_output=True, text=True, timeout=60)
+                            "--segment", "1", "--duration", "20", "--log-level", "warn"], capture_output=True, text=True, timeout=90)
         video_bytes = sum(f.stat().st_size for f in resolve_run(limited).glob("ch*/*.h264"))
         checks.check("video stays near the 1 MB limit", p.returncode == 0 and video_bytes <= 1_300_000, f"{video_bytes} bytes")
         checks.check("old segments were deleted", (resolve_run(limited) / "deleted_segments.csv").exists())

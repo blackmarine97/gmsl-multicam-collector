@@ -3,7 +3,7 @@
 #include <cmath>
 #include <vector>
 
-#include "capture/ICameraSource.hpp"
+#include "capture/IVideoSource.hpp"
 #include "control/FaultCommands.hpp"
 
 namespace gmsl {

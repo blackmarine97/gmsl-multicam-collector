@@ -10,8 +10,9 @@
 #include "app/StatusAggregator.hpp"
 #include "capture/ChannelSupervisor.hpp"
 #include "capture/FsyncTriggerGenerator.hpp"
-#include "capture/ICameraSource.hpp"
+#include "capture/IVideoSource.hpp"
 #include "control/ControlCommand.hpp"
+#include "core/PeriodicTask.hpp"
 #include "control/FaultCommands.hpp"
 #include "net/HttpClient.hpp"
 #include "net/MetricsServer.hpp"
@@ -21,6 +22,7 @@
 #include "sensor/SensorRecorder.hpp"
 #include "sensor/SensorSampler.hpp"
 #include "storage/ChannelRecorder.hpp"
+#include "storage/RecentSegments.hpp"
 #include "storage/RecordingDispatcher.hpp"
 #include "storage/RunDirectory.hpp"
 #include "storage/SegmentManifest.hpp"
@@ -83,12 +85,13 @@ private:
     std::unique_ptr<RunDirectory> runDir_;  // first member: its lock outlives everything that writes
     std::shared_ptr<FrameBufferPool> pool_;
     std::unique_ptr<FsyncTriggerGenerator> trigger_;
-    std::vector<std::unique_ptr<ICameraSource>> cameras_;
+    std::vector<std::unique_ptr<IVideoSource>> cameras_;
     std::unique_ptr<ChannelSupervisor> supervisor_;
     std::unique_ptr<IFaultControl> faults_;
 
     std::unique_ptr<SegmentScheduler> scheduler_;
-    std::unique_ptr<SegmentRetention> retention_;  // declared before the manifest that calls it
+    std::unique_ptr<SegmentRetention> retention_;      // declared before the manifest that calls it
+    std::unique_ptr<RecentSegments> recentSegments_;  // likewise
     std::shared_ptr<SegmentManifest> manifest_;
     std::vector<std::unique_ptr<ChannelRecorder>> recorders_;
     std::unique_ptr<RecordingDispatcher> dispatcher_;
@@ -109,6 +112,7 @@ private:
     std::unique_ptr<StatusAggregator> aggregator_;
     std::unique_ptr<IHttpClient> httpClient_;
     std::unique_ptr<StatusReporter> reporter_;
+    std::unique_ptr<PeriodicTask> mqttStatus_;  // status on the shared MQTT status topic
     std::unique_ptr<MetricsServer> metrics_;
 };
 

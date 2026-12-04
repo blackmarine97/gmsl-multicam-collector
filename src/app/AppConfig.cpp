@@ -58,6 +58,11 @@ void require(bool condition, const std::string& message) {
 
 bool inRange(double v, double lo, double hi) { return std::isfinite(v) && v >= lo && v <= hi; }
 
+/// A topic to publish or subscribe to exactly: no wildcards, no NUL. Empty = disabled.
+bool isPlainTopic(const std::string& topic) {
+    return topic.size() <= 256 && topic.find_first_of(std::string("#+\0", 3)) == std::string::npos;
+}
+
 bool isValidDeviceId(const std::string& id) {
     // Same pattern as DeviceId in server/openapi.yaml; also safe in MQTT topics.
     return !id.empty() && id.size() <= 64 && std::all_of(id.begin(), id.end(), [](unsigned char c) {
@@ -82,8 +87,10 @@ AppConfig AppConfig::fromJson(const nlohmann::json& j) {
                       {"jitterStdUs", "maxSensorOffsetUs", "latencyMinMs", "latencyMaxMs", "dropProbability", "freeRunPpm", "seed"});
     rejectUnknownKeys(section(j, "sync"), "sync.", {"maxSkewMs", "matchWindowMs", "maxWaitMs"});
     rejectUnknownKeys(section(j, "sensors"), "sensors.", {"enabled", "temperatureHz", "humidityHz", "accelerometerHz"});
-    rejectUnknownKeys(section(j, "status"), "status.", {"enabled", "baseUrl", "intervalSec", "timeoutMs", "authToken", "caFile"});
-    rejectUnknownKeys(section(j, "mqtt"), "mqtt.", {"enabled", "host", "port", "keepAliveSec", "username", "password", "tls"});
+    rejectUnknownKeys(section(j, "status"), "status.", {"enabled", "baseUrl", "intervalSec", "allowShortInterval", "timeoutMs",
+                                                    "authToken", "caFile"});
+    rejectUnknownKeys(section(j, "mqtt"), "mqtt.", {"enabled", "host", "port", "keepAliveSec", "username", "password", "tls",
+                                                    "controlTopic", "statusTopic", "statusIntervalSec"});
 
     AppConfig c;
     read(j, "deviceId", c.deviceId);
@@ -137,6 +144,7 @@ AppConfig AppConfig::fromJson(const nlohmann::json& j) {
     read(st, "enabled", c.status.enabled);
     read(st, "baseUrl", c.status.baseUrl);
     read(st, "intervalSec", c.status.intervalSec);
+    read(st, "allowShortInterval", c.status.allowShortInterval);
     read(st, "timeoutMs", c.status.timeoutMs);
     read(st, "authToken", c.status.authToken);
     read(st, "caFile", c.status.caFile);
@@ -148,6 +156,9 @@ AppConfig AppConfig::fromJson(const nlohmann::json& j) {
     read(m, "keepAliveSec", c.mqtt.keepAliveSec);
     read(m, "username", c.mqtt.username);
     read(m, "password", c.mqtt.password);
+    read(m, "controlTopic", c.mqtt.controlTopic);
+    read(m, "statusTopic", c.mqtt.statusTopic);
+    read(m, "statusIntervalSec", c.mqtt.statusIntervalSec);
     const auto& t = section(m, "tls");
     read(t, "enabled", c.mqtt.tls.enabled);
     read(t, "caFile", c.mqtt.tls.caFile);
@@ -206,10 +217,12 @@ nlohmann::json AppConfig::toJson() const {
           {"accelerometerHz", sensors.accelerometerHz}}},
         {"status",
          {{"enabled", status.enabled}, {"baseUrl", status.baseUrl}, {"intervalSec", status.intervalSec},
-          {"timeoutMs", status.timeoutMs}, {"authToken", status.authToken.empty() ? "" : "***"}, {"caFile", status.caFile}}},
+          {"allowShortInterval", status.allowShortInterval}, {"timeoutMs", status.timeoutMs}, {"authToken", status.authToken.empty() ? "" : "***"}, {"caFile", status.caFile}}},
         {"mqtt",
          {{"enabled", mqtt.enabled}, {"host", mqtt.host}, {"port", mqtt.port}, {"keepAliveSec", mqtt.keepAliveSec},
           {"username", mqtt.username}, {"password", mqtt.password.empty() ? "" : "***"},
+          {"controlTopic", mqtt.controlTopic}, {"statusTopic", mqtt.statusTopic},
+          {"statusIntervalSec", mqtt.statusIntervalSec},
           {"tls",
            {{"enabled", mqtt.tls.enabled}, {"caFile", mqtt.tls.caFile}, {"certFile", mqtt.tls.certFile},
             {"keyFile", mqtt.tls.keyFile}, {"verifyPeer", mqtt.tls.verifyPeer}}}}},
@@ -267,10 +280,20 @@ void AppConfig::validate() const {
     require(inRange(sensors.temperatureHz, 0.001, 10000) && inRange(sensors.humidityHz, 0.001, 10000) &&
                 inRange(sensors.accelerometerHz, 0.001, 10000),
             "sensor rates must be within [0.001, 10000] Hz");
-    require(inRange(status.intervalSec, 0.01, 86400), "status.intervalSec must be within [0.01, 86400]");
+    if (status.allowShortInterval)
+        require(inRange(status.intervalSec, 0.01, StatusConfig::kMaxIntervalSec),
+                "status.intervalSec must be within [0.01, 30] (allowShortInterval)");
+    else
+        require(inRange(status.intervalSec, StatusConfig::kMinIntervalSec, StatusConfig::kMaxIntervalSec),
+                "status.intervalSec must be within [20, 30]");
     require(status.timeoutMs >= 1 && status.timeoutMs <= 600000, "status.timeoutMs must be within [1, 600000]");
     require(mqtt.port > 0 && mqtt.port < 65536, "mqtt.port out of range");
     require(mqtt.keepAliveSec >= 0 && mqtt.keepAliveSec <= 65535, "mqtt.keepAliveSec must be within [0, 65535]");
+    require(isPlainTopic(mqtt.controlTopic) && isPlainTopic(mqtt.statusTopic),
+            "mqtt.controlTopic/statusTopic must not contain wildcards (# +)");
+    require(mqtt.controlTopic.empty() || mqtt.controlTopic != mqtt.statusTopic,
+            "mqtt.controlTopic and statusTopic must differ");
+    require(inRange(mqtt.statusIntervalSec, 0.1, 3600), "mqtt.statusIntervalSec must be within [0.1, 3600]");
     // A slower timeout only delays detection; a timeout under two frame periods
     // would report healthy channels as down.
     require(inRange(health.stallTimeoutMs, 2000.0 / video.minFps, 3600000),

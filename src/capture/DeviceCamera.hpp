@@ -6,7 +6,7 @@
 #include <mutex>
 #include <thread>
 
-#include "capture/ICameraSource.hpp"
+#include "capture/IVideoSource.hpp"
 #include "capture/IVideoDevice.hpp"
 #include "core/Clock.hpp"
 #include "core/FrameBufferPool.hpp"
@@ -27,7 +27,7 @@ struct DeviceCameraConfig {
 /// A failing device is simply closed; ChannelSupervisor notices the missing frames
 /// and calls reconnect() with backoff. A device that is absent at startup goes the
 /// same way, so the collector can start before a camera is plugged in.
-class DeviceCamera final : public ICameraSource {
+class DeviceCamera final : public IVideoSource {
 public:
     DeviceCamera(DeviceCameraConfig config, std::unique_ptr<IVideoDevice> device, const IClock& clock,
                  std::shared_ptr<FrameBufferPool> pool);

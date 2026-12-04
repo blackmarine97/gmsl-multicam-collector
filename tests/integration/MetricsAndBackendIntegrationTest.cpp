@@ -78,6 +78,7 @@ TEST(StatusAuth, BearerTokenIsSentOnReports) {
     cfg.status.baseUrl = "http://127.0.0.1:" + std::to_string(port);
     cfg.status.authToken = "s3cret";
     cfg.status.intervalSec = 0.2;
+    cfg.status.allowShortInterval = true;
     {
         Application app(cfg);
         app.start();

@@ -22,7 +22,7 @@ void SegmentManifest::append(const SegmentEntry& e) {
              << (e.startsWithKeyframe ? 1 : 0) << '\n';
         out_.flush();  // a crash must not lose the index of already-closed files
     }
-    if (onAppend_) onAppend_(e);
+    for (const auto& handler : onAppend_) handler(e);
 }
 
 std::vector<SegmentEntry> SegmentManifest::load(const std::filesystem::path& file) {

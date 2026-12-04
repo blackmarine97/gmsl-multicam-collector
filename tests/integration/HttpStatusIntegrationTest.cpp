@@ -63,6 +63,7 @@ AppConfig config(const std::string& name, const std::string& url) {
     c.mqtt.enabled = false;
     c.status.baseUrl = url;
     c.status.intervalSec = 0.3;
+    c.status.allowShortInterval = true;
     c.status.timeoutMs = 300;
     return c;
 }
@@ -99,6 +100,26 @@ TEST(HttpStatusIntegration, ApplicationReportsStatusMatchingSchema) {
     EXPECT_LE(s["sync"]["maxSkewUs"].get<int>(), 2000);
     EXPECT_EQ(s["sensors"].size(), 3u);
     EXPECT_EQ(bodies.back()["state"], "idle");
+
+    // The assignment's own status example (§3.4), field for field.
+    ASSERT_EQ(s["channel_status"].size(), 4u);
+    for (const char* key : {"id", "fps", "queue_length"}) EXPECT_TRUE(s["channel_status"][0].contains(key)) << key;
+    EXPECT_GT(s["channel_status"][0]["fps"].get<double>(), 20.0);
+    EXPECT_EQ(s["sync_status"]["locked"], true);
+    EXPECT_LE(s["sync_status"]["max_offset_ms"].get<double>(), 2.0);
+    for (const char* key : {"temperature", "humidity", "acceleration"}) {
+        ASSERT_TRUE(s["sensor_status"][key].is_number()) << key;
+    }
+    EXPECT_LT(s["sensor_status"]["acceleration"].get<double>(), 0.5) << "at rest, gravity removed";
+
+    // The final report lists the saved files (all segments are closed by then).
+    const auto& storage = bodies.back()["storage"];
+    ASSERT_TRUE(storage.contains("files"));
+    EXPECT_GE(storage["filesClosed"].get<int>(), 4) << "at least one segment per channel";
+    EXPECT_FALSE(storage["files"].empty());
+    EXPECT_TRUE(storage["files"][0]["file"].get<std::string>().rfind("ch", 0) == 0);
+    EXPECT_GT(storage["files"][0]["bytes"].get<int>(), 0);
+    EXPECT_EQ(storage["runDirectory"].get<std::string>().rfind("run_", 0), 0u);
 }
 
 /// Regression: the summary is written right after the final report, and a rate

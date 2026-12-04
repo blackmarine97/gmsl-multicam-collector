@@ -5,7 +5,7 @@
 #include <vector>
 
 #include "capture/FsyncTriggerGenerator.hpp"
-#include "capture/ICameraSource.hpp"
+#include "capture/IVideoSource.hpp"
 #include "control/IRecordingControl.hpp"
 #include "sensor/SensorRecorder.hpp"
 #include "storage/ChannelRecorder.hpp"
@@ -20,7 +20,7 @@ class RecordingController final : public IRecordingControl {
 public:
     struct Targets {
         FsyncTriggerGenerator* trigger{nullptr};  // null in free-run mode
-        std::vector<ICameraSource*> cameras;
+        std::vector<IVideoSource*> cameras;
         std::vector<ChannelRecorder*> recorders;
         RecordingDispatcher* dispatcher{nullptr};
         SegmentScheduler* scheduler{nullptr};

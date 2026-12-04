@@ -10,7 +10,7 @@ using namespace gmsl;
 namespace {
 constexpr TimestampNs ms(long long v) { return v * kNsPerMs; }
 
-struct FakeCamera final : ICameraSource {
+struct FakeCamera final : IVideoSource {
     explicit FakeCamera(int ch) : ch_(ch) {}
     int channel() const override { return ch_; }
     void start(IFrameSink&) override {}
@@ -48,7 +48,7 @@ struct Fixture {
         config.stallTimeoutNs = ms(500);
         config.reconnectMinNs = ms(200);
         config.reconnectMaxNs = ms(800);
-        supervisor = std::make_unique<ChannelSupervisor>(std::vector<ICameraSource*>{&camera}, clock, config);
+        supervisor = std::make_unique<ChannelSupervisor>(std::vector<IVideoSource*>{&camera}, clock, config);
         supervisor->onEvent([this](const ChannelHealth& h, const std::string& d) { events.emplace_back(h.state, d); });
     }
     ChannelHealth health() const { return supervisor->snapshot().at(0); }

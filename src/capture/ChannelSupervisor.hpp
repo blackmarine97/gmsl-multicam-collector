@@ -8,7 +8,7 @@
 #include <thread>
 #include <vector>
 
-#include "capture/ICameraSource.hpp"
+#include "capture/IVideoSource.hpp"
 #include "core/Clock.hpp"
 
 namespace gmsl {
@@ -25,7 +25,7 @@ struct ChannelHealth {
     int channel{0};
     ChannelState state{ChannelState::Starting};
     std::uint64_t stallEvents{0};        // Healthy/Starting -> Down transitions
-    std::uint64_t reconnectAttempts{0};  // calls to ICameraSource::reconnect()
+    std::uint64_t reconnectAttempts{0};  // calls to IVideoSource::reconnect()
     std::uint64_t recoveries{0};         // Down -> Healthy transitions
     TimestampNs totalDowntimeNs{0};      // closed outages only
 };
@@ -54,7 +54,7 @@ class ChannelSupervisor {
 public:
     using EventHandler = std::function<void(const ChannelHealth& health, const std::string& detail)>;
 
-    ChannelSupervisor(std::vector<ICameraSource*> cameras, const IClock& clock, SupervisorConfig config);
+    ChannelSupervisor(std::vector<IVideoSource*> cameras, const IClock& clock, SupervisorConfig config);
     ~ChannelSupervisor();
     ChannelSupervisor(const ChannelSupervisor&) = delete;
     ChannelSupervisor& operator=(const ChannelSupervisor&) = delete;
@@ -69,7 +69,7 @@ public:
 
 private:
     struct Channel {
-        ICameraSource* camera{nullptr};
+        IVideoSource* camera{nullptr};
         ChannelHealth health;
         TimestampNs lastFrameAt{0};    // last delivery, or the supervision start before the first frame
         TimestampNs nextAttemptAt{0};

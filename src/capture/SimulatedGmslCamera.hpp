@@ -6,7 +6,7 @@
 #include <thread>
 
 #include "capture/FsyncTriggerGenerator.hpp"
-#include "capture/ICameraSource.hpp"
+#include "capture/IVideoSource.hpp"
 #include "core/Clock.hpp"
 #include "core/FrameBufferPool.hpp"
 
@@ -35,7 +35,7 @@ struct CameraSimConfig {
     std::uint64_t seed{1};
 };
 
-class SimulatedGmslCamera final : public ICameraSource, public ILinkFaultInjector {
+class SimulatedGmslCamera final : public IVideoSource, public ILinkFaultInjector {
 public:
     /// `trigger` is required in Fsync mode and ignored in FreeRun mode.
     SimulatedGmslCamera(CameraSimConfig config, const IClock& clock, ITriggerSource* trigger,

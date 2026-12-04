@@ -13,6 +13,32 @@ TEST(AppConfig, DefaultsAreValidAndMeetAssignmentSpec) {
     EXPECT_GE(c.video.fps, 20.0);
     EXPECT_LE(c.video.fps, 30.0);
     EXPECT_DOUBLE_EQ(c.sync.maxSkewMs, 2.0);
+    EXPECT_GE(c.status.intervalSec, 20.0);
+    EXPECT_LE(c.status.intervalSec, 30.0);
+}
+
+TEST(AppConfig, StatusIntervalStaysWithinTwentyToThirtySeconds) {
+    auto valid = [](double interval, bool allowShort) {
+        AppConfig c;
+        c.status.intervalSec = interval;
+        c.status.allowShortInterval = allowShort;
+        try {
+            c.validate();
+            return true;
+        } catch (const std::invalid_argument&) {
+            return false;
+        }
+    };
+    EXPECT_TRUE(valid(20, false));
+    EXPECT_TRUE(valid(30, false));
+    EXPECT_FALSE(valid(5, false)) << "the assignment asks for at least 20 s";
+    EXPECT_FALSE(valid(31, false)) << "and at most 30 s";
+    EXPECT_TRUE(valid(0.3, true)) << "tests may report faster when they say so";
+    EXPECT_FALSE(valid(31, true)) << "the upper bound holds even then";
+
+    const auto fromFile = AppConfig::fromJson(nlohmann::json::parse(R"({"status":{"intervalSec":1,"allowShortInterval":true}})"));
+    EXPECT_TRUE(fromFile.status.allowShortInterval);
+    EXPECT_NO_THROW(fromFile.validate());
 }
 
 TEST(AppConfig, PartialJsonOverridesOnlyGivenFields) {
@@ -107,6 +133,10 @@ TEST(AppConfig, RejectsBadValuesFromConfigFiles) {
     EXPECT_TRUE(rejected(R"({"mqtt":{"keepAliveSec":-5}})"));
     EXPECT_TRUE(rejected(R"({"mqtt":{"keepAliveSec":70000}})"));
     EXPECT_TRUE(rejected(R"({"status":{"timeoutMs":-1}})"));
+    EXPECT_TRUE(rejected(R"({"mqtt":{"controlTopic":"video/#"}})")) << "wildcards are for subscribers";
+    EXPECT_TRUE(rejected(R"({"mqtt":{"controlTopic":"x","statusTopic":"x"}})"));
+    EXPECT_TRUE(rejected(R"({"mqtt":{"statusIntervalSec":0}})"));
+    EXPECT_FALSE(rejected(R"({"mqtt":{"controlTopic":"","statusTopic":"rig1/video/status"}})")) << "empty disables";
     EXPECT_TRUE(rejected(R"({"simulation":{"jitterStdUs":-5}})"));
     EXPECT_TRUE(rejected(R"({"sensors":{"accelerometerHz":100000}})"));
     EXPECT_FALSE(rejected(R"({"video":{"channels":3},"mqtt":{"keepAliveSec":0}})"));

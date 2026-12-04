@@ -6,6 +6,9 @@ developer machine, in CI and in the python:3.12-slim Docker image.
 
 Storage: in-memory ring buffer per device + append-only JSONL file
 (STATUS_DATA_DIR/<deviceId>.jsonl) so reports survive a restart for analysis.
+
+Control: POST /control is forwarded to the device over MQTT (gmsl/<deviceId>/cmd)
+and answered with the device's ack, when the server is given a broker (--mqtt-host).
 """
 from __future__ import annotations
 
@@ -23,10 +26,19 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+import mqtt_control
+from mqtt_control import AckTimeout, MqttError, MqttSettings
+
 DEVICE_ID = r"[A-Za-z0-9._-]{1,64}"
+DEVICE_ID_RE = re.compile(rf"^{DEVICE_ID}$")
 ROUTE_STATUS = re.compile(rf"^/api/v1/devices/(?P<id>{DEVICE_ID})/status$")
 ROUTE_LATEST = re.compile(rf"^/api/v1/devices/(?P<id>{DEVICE_ID})/status/latest$")
 ROUTE_HISTORY = re.compile(rf"^/api/v1/devices/(?P<id>{DEVICE_ID})/status/history$")
+ROUTE_CONTROL = re.compile(rf"^/api/v1/devices/(?P<id>{DEVICE_ID})/control$")
+
+# The assignment's start/stop map onto the collector's own command names; any other
+# collector command (set_fps, force_keyframe, ...) passes through unchanged.
+COMMAND_ALIASES = {"start": "start_recording", "stop": "stop_recording"}
 
 REQUIRED_FIELDS = ("deviceId", "timestamp", "uptimeSec", "state", "video", "sync", "sensors", "control")
 MAX_BODY_BYTES = 1 << 20
@@ -52,6 +64,21 @@ def validate_status(body: object) -> str | None:
         return "sync.maxSkewUs is required"
     if not isinstance(body["sensors"], list):
         return "sensors must be an array"
+    return None
+
+
+def validate_control(body: object) -> str | None:
+    """Return an error message, or None when the body is a valid ControlRequest."""
+    if not isinstance(body, dict):
+        return "body must be a JSON object"
+    command = body.get("command")
+    if not isinstance(command, str) or not command:
+        return "missing string field 'command'"
+    if "params" in body and not isinstance(body["params"], dict):
+        return "'params' must be an object"
+    device = body.get("deviceId")
+    if device is not None and (not isinstance(device, str) or not DEVICE_ID_RE.match(device)):
+        return "deviceId must be 1-64 characters of A-Z a-z 0-9 . _ -"
     return None
 
 
@@ -92,7 +119,7 @@ class StatusStore:
             return sorted(self._meta.values(), key=lambda m: m["deviceId"])
 
 
-def make_handler(store: StatusStore, quiet: bool, auth_token: str | None):
+def make_handler(store: StatusStore, quiet: bool, auth_token: str | None, mqtt: MqttSettings | None):
     class Handler(BaseHTTPRequestHandler):
         server_version = "gmsl-status/1.0"
         protocol_version = "HTTP/1.1"  # keep-alive, matches the C++ client
@@ -120,10 +147,33 @@ def make_handler(store: StatusStore, quiet: bool, auth_token: str | None):
             self.close_connection = True
             self._error(code, message)
 
+        def _resolve_device(self, requested: str | None) -> str | None:
+            """The device a request is about: the one named, or the only one that has reported.
+            Sends the error reply and returns None when that is ambiguous."""
+            if requested:
+                return requested
+            known = [d["deviceId"] for d in store.devices()]
+            if len(known) == 1:
+                return known[0]
+            if not known:
+                self._error(404, "no device has reported yet; name it with deviceId")
+            else:
+                self._error(400, f"several devices have reported ({', '.join(known)}); name one with deviceId")
+            return None
+
         def do_GET(self):  # noqa: N802
             url = urlparse(self.path)
             if url.path == "/health":
                 return self._send(200, {"status": "ok"})
+            if url.path == "/status":
+                requested = parse_qs(url.query).get("deviceId", [None])[0]
+                if requested is not None and not DEVICE_ID_RE.match(requested):
+                    return self._error(400, "invalid deviceId")
+                device = self._resolve_device(requested)
+                if device is None:
+                    return None
+                latest = store.latest(device)
+                return self._send(200, latest) if latest else self._error(404, "device has not reported")
             if url.path == "/openapi.yaml":
                 return self._send(200, SPEC_PATH.read_bytes(), "application/yaml")
             if url.path == "/api/v1/devices":
@@ -140,38 +190,82 @@ def make_handler(store: StatusStore, quiet: bool, auth_token: str | None):
                 return self._send(200, history) if history is not None else self._error(404, "device has not reported")
             return self._error(404, "not found")
 
-        def do_POST(self):  # noqa: N802
-            m = ROUTE_STATUS.match(urlparse(self.path).path)
-            if not m:
-                return self._reject_unread_body(404, "not found")
-            # Reports change server state, so only they need the token; reads stay open.
+        def _read_json_body(self):
+            """Checks the token and reads the JSON body. Returns (body, True), or (None, False)
+            after sending the error reply. Writes change state (store a report, steer a
+            device), so only they need the token; reads stay open."""
             if auth_token:
                 supplied = self.headers.get("Authorization", "")
                 if not hmac.compare_digest(supplied.encode(), f"Bearer {auth_token}".encode()):
-                    return self._reject_unread_body(401, "missing or invalid bearer token")
+                    self._reject_unread_body(401, "missing or invalid bearer token")
+                    return None, False
             try:
                 length = int(self.headers.get("Content-Length") or 0)
             except ValueError:
-                return self._reject_unread_body(400, "invalid Content-Length")
+                self._reject_unread_body(400, "invalid Content-Length")
+                return None, False
             if length <= 0 or length > MAX_BODY_BYTES:
-                return self._reject_unread_body(400, "missing or oversized body")
+                self._reject_unread_body(400, "missing or oversized body")
+                return None, False
             try:
-                body = json.loads(self.rfile.read(length))
+                return json.loads(self.rfile.read(length)), True
             except (json.JSONDecodeError, UnicodeDecodeError):
-                return self._error(400, "body is not valid JSON")
+                self._error(400, "body is not valid JSON")
+                return None, False
+
+        def do_POST(self):  # noqa: N802
+            path = urlparse(self.path).path
+            if m := ROUTE_STATUS.match(path):
+                return self._post_status(m["id"])
+            if path == "/control":
+                return self._post_control(None)
+            if m := ROUTE_CONTROL.match(path):
+                return self._post_control(m["id"])
+            return self._reject_unread_body(404, "not found")
+
+        def _post_status(self, device_id: str):
+            body, ok = self._read_json_body()
+            if not ok:
+                return None
             if error := validate_status(body):
                 return self._error(400, error)
-            if body["deviceId"] != m["id"]:
+            if body["deviceId"] != device_id:
                 return self._error(409, "deviceId in body does not match URL")
-            received = store.add(m["id"], body)
+            received = store.add(device_id, body)
             return self._send(HTTPStatus.CREATED, {"accepted": True, "receivedAt": received})
+
+        def _post_control(self, path_device: str | None):
+            body, ok = self._read_json_body()
+            if not ok:
+                return None
+            if error := validate_control(body):
+                return self._error(400, error)
+            if path_device and body.get("deviceId") not in (None, path_device):
+                return self._error(409, "deviceId in body does not match URL")
+            if mqtt is None:
+                return self._error(503, "control is disabled: the server was started without --mqtt-host")
+            device = self._resolve_device(path_device or body.get("deviceId"))
+            if device is None:
+                return None
+            command = COMMAND_ALIASES.get(body["command"], body["command"])
+            try:
+                ack = mqtt_control.send_command(mqtt, device, command, body.get("params"))
+            except AckTimeout as e:
+                return self._error(504, f"{e} (is it connected to the broker?)")
+            except MqttError as e:
+                return self._error(502, f"MQTT broker: {e}")
+            result = {"deviceId": device, "command": command, "ack": ack}
+            if ack.get("ok") is True:
+                return self._send(200, result)
+            return self._send(422, {"error": str(ack.get("message") or "the device rejected the command"), **result})
 
     return Handler
 
 
 def make_server(host: str, port: int, data_dir: Path | None, quiet: bool = False, auth_token: str | None = None,
-                tls_cert: str | None = None, tls_key: str | None = None) -> ThreadingHTTPServer:
-    server = ThreadingHTTPServer((host, port), make_handler(StatusStore(data_dir), quiet, auth_token))
+                tls_cert: str | None = None, tls_key: str | None = None,
+                mqtt: MqttSettings | None = None) -> ThreadingHTTPServer:
+    server = ThreadingHTTPServer((host, port), make_handler(StatusStore(data_dir), quiet, auth_token, mqtt))
     if tls_cert:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(tls_cert, tls_key)
@@ -188,12 +282,22 @@ def main() -> None:
     parser.add_argument("--auth-token", default=os.environ.get("STATUS_AUTH_TOKEN"), help="require this bearer token on reports")
     parser.add_argument("--tls-cert", default=os.environ.get("STATUS_TLS_CERT"), help="serve HTTPS with this certificate")
     parser.add_argument("--tls-key", default=os.environ.get("STATUS_TLS_KEY"))
+    parser.add_argument("--mqtt-host", default=os.environ.get("STATUS_MQTT_HOST"),
+                        help="MQTT broker that POST /control forwards to (control is off without it)")
+    parser.add_argument("--mqtt-port", type=int, default=int(os.environ.get("STATUS_MQTT_PORT", "1883")))
+    parser.add_argument("--mqtt-username", default=os.environ.get("STATUS_MQTT_USERNAME"))
+    parser.add_argument("--mqtt-password", default=os.environ.get("STATUS_MQTT_PASSWORD"))
+    parser.add_argument("--control-timeout", type=float, default=float(os.environ.get("STATUS_CONTROL_TIMEOUT", "5")),
+                        help="seconds to wait for the device's ack")
     args = parser.parse_args()
+    mqtt = (MqttSettings(args.mqtt_host, args.mqtt_port, args.mqtt_username, args.mqtt_password, args.control_timeout)
+            if args.mqtt_host else None)
     server = make_server(args.host, args.port, Path(args.data_dir) if args.data_dir else None, args.quiet,
-                         args.auth_token, args.tls_cert, args.tls_key)
+                         args.auth_token, args.tls_cert, args.tls_key, mqtt)
     scheme = "https" if args.tls_cert else "http"
+    control = f"mqtt://{args.mqtt_host}:{args.mqtt_port}" if mqtt else "off"
     print(f"status server listening on {scheme}://{args.host}:{args.port} (data: {args.data_dir}, "
-          f"auth: {'on' if args.auth_token else 'off'})", flush=True)
+          f"auth: {'on' if args.auth_token else 'off'}, control: {control})", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

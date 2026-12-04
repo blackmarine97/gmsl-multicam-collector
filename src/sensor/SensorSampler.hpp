@@ -8,7 +8,7 @@
 #include <vector>
 
 #include "core/Clock.hpp"
-#include "sensor/ISensor.hpp"
+#include "sensor/ISensorSource.hpp"
 
 namespace gmsl {
 
@@ -20,7 +20,7 @@ public:
     explicit SensorSampler(const IClock& clock);
     ~SensorSampler();
 
-    void addSensor(std::unique_ptr<ISensor> sensor);  // before start()
+    void addSensor(std::unique_ptr<ISensorSource> sensor);  // before start()
     void addSink(ISensorSampleSink& sink);             // before start()
     void start();
     void stop();
@@ -32,7 +32,7 @@ private:
     void run();
 
     const IClock& clock_;
-    std::vector<std::unique_ptr<ISensor>> sensors_;
+    std::vector<std::unique_ptr<ISensorSource>> sensors_;
     std::vector<ISensorSampleSink*> sinks_;
     std::mutex mutex_;
     std::condition_variable cv_;

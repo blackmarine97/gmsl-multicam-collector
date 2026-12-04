@@ -15,9 +15,9 @@ struct CameraStats {
 
 /// One video channel. A real implementation would wrap a V4L2 device node
 /// (/dev/videoN behind the GMSL deserializer); the pipeline only sees this interface.
-class ICameraSource {
+class IVideoSource {
 public:
-    virtual ~ICameraSource() = default;
+    virtual ~IVideoSource() = default;
     virtual int channel() const = 0;
     /// Starts asynchronous capture; frames are pushed into `sink` from the camera's own thread.
     virtual void start(IFrameSink& sink) = 0;

@@ -13,10 +13,12 @@ add_executable(gmsl_unit_tests
     unit/HistogramTest.cpp
     unit/FrameSynchronizerTest.cpp
     unit/SyncStageTest.cpp
+    unit/SyncMonitorTest.cpp
     unit/ChannelSupervisorTest.cpp
     unit/Mp4WriterTest.cpp
     unit/SegmentRetentionTest.cpp
     unit/RunDirectoryTest.cpp
+    unit/RecentSegmentsTest.cpp
     unit/PrometheusFormatTest.cpp
     unit/DeviceCameraTest.cpp
     unit/SegmentSchedulerTest.cpp

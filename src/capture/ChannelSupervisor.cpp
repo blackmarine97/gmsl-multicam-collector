@@ -17,7 +17,7 @@ const char* toString(ChannelState state) {
     return "unknown";
 }
 
-ChannelSupervisor::ChannelSupervisor(std::vector<ICameraSource*> cameras, const IClock& clock, SupervisorConfig config)
+ChannelSupervisor::ChannelSupervisor(std::vector<IVideoSource*> cameras, const IClock& clock, SupervisorConfig config)
     : clock_(clock), config_(config) {
     channels_.reserve(cameras.size());
     for (auto* camera : cameras) {

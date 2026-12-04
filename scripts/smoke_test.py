@@ -104,7 +104,13 @@ def main() -> int:
         if not checks.check("status server is up", wait_for_server(base)):
             return 1
 
-        cmd = [str(args.bin), "--config", str(ROOT / "config" / "default.json"), "--output", str(out),
+        shipped = subprocess.run([str(args.bin), "--config", str(ROOT / "config" / "default.json"), "--print-config"],
+                                 capture_output=True, text=True, timeout=10)
+        checks.check("config/default.json is valid", shipped.returncode == 0, shipped.stderr.strip()[:120])
+        # The real interval is 20-30 s; a short run needs faster reports to see periodic ones.
+        run_cfg = work / "smoke.json"
+        run_cfg.write_text(json.dumps({"status": {"intervalSec": 2, "allowShortInterval": True}}))
+        cmd = [str(args.bin), "--config", str(run_cfg), "--output", str(out),
                "--device-id", device, "--channels", str(args.channels), "--resolution", args.resolution,
                "--fps", str(args.fps), "--segment", str(max(1.0, args.duration / 3)), "--duration", str(args.duration),
                "--status-url", base, "--no-mqtt", "--log-level", "warn"]

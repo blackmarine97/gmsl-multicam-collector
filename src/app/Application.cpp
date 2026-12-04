@@ -108,6 +108,9 @@ void Application::build() {
     // --- encode + storage ----------------------------------------------------
     scheduler_ = std::make_unique<SegmentScheduler>(static_cast<TimestampNs>(v.segmentSeconds * 1e9));
     manifest_ = std::make_shared<SegmentManifest>(out / "segments.csv");
+    // Enough for the last few segments of every channel; segments.csv has them all.
+    recentSegments_ = std::make_unique<RecentSegments>(channels * 8);
+    manifest_->onAppend([this](const SegmentEntry& e) { recentSegments_->add(e); });
     if (config_.storage.maxTotalMB > 0 || config_.storage.minFreeMB > 0) {
         constexpr std::uint64_t kMB = 1024 * 1024;
         retention_ = std::make_unique<SegmentRetention>(
@@ -152,7 +155,7 @@ void Application::build() {
     }
 
     // --- control -------------------------------------------------------------
-    std::vector<ICameraSource*> cameraPtrs;
+    std::vector<IVideoSource*> cameraPtrs;
     for (auto& c : cameras_) cameraPtrs.push_back(c.get());
     RecordingController::Targets targets;
     targets.trigger = trigger_.get();
@@ -180,7 +183,8 @@ void Application::build() {
             mc.tls = net::TlsOptions{t.caFile, t.certFile, t.keyFile, t.verifyPeer};
         }
         mqttClient_ = std::make_unique<mqtt::Client>(mc);
-        controlChannel_ = std::make_unique<MqttControlChannel>(*mqttClient_, *commands_, config_.deviceId);
+        controlChannel_ = std::make_unique<MqttControlChannel>(
+            *mqttClient_, *commands_, config_.deviceId, SharedTopics{config_.mqtt.controlTopic, config_.mqtt.statusTopic});
         controlChannel_->attach();
     }
 
@@ -219,6 +223,8 @@ void Application::build() {
     src.controlChannel = controlChannel_.get();
     src.supervisor = supervisor_.get();
     src.retention = retention_.get();
+    src.segments = recentSegments_.get();
+    src.runDirectory = runDir_->path().filename().string();
     aggregator_ = std::make_unique<StatusAggregator>(src);
 
     if (config_.status.enabled) {
@@ -226,11 +232,18 @@ void Application::build() {
                                                       HttpClientOptions{config_.status.authToken, config_.status.caFile});
         reporter_ = std::make_unique<StatusReporter>(
             *aggregator_, *httpClient_, "/api/v1/devices/" + config_.deviceId + "/status",
-            std::chrono::milliseconds(static_cast<long long>(config_.status.intervalSec * 1000)));
+            std::chrono::milliseconds(static_cast<long long>(config_.status.intervalSec * 1000)),
+            // Backing off after failures still retries within the 30 s the assignment allows.
+            std::chrono::milliseconds(static_cast<long long>(StatusConfig::kMaxIntervalSec * 1000)));
         controller_->setStatusReportRequest([this] { reporter_->requestImmediateReport(); });
     }
+    if (controlChannel_ && !config_.mqtt.statusTopic.empty()) {
+        mqttStatus_ = std::make_unique<PeriodicTask>(
+            "mqtt-status", std::chrono::milliseconds(static_cast<long long>(config_.mqtt.statusIntervalSec * 1000)),
+            [this] { controlChannel_->publishStatus(aggregator_->collectStatus()); });
+    }
     if (config_.metrics.enabled)
-        metrics_ = std::make_unique<MetricsServer>(*aggregator_, config_.metrics.bindAddress, config_.metrics.port);
+        metrics_ =std::make_unique<MetricsServer>(*aggregator_, config_.metrics.bindAddress, config_.metrics.port);
 }
 
 void Application::start() {
@@ -255,6 +268,7 @@ void Application::start() {
     if (sensorSampler_) sensorSampler_->start();
     if (reporter_) reporter_->start();
     if (mqttClient_) mqttClient_->start();
+    if (mqttStatus_) mqttStatus_->start();
     if (metrics_) metrics_->start();
 }
 
@@ -265,6 +279,7 @@ void Application::stop() {
 
     if (metrics_) metrics_->stop();
     if (supervisor_) supervisor_->stop();  // before the cameras, or stopping reads as a stall
+    if (mqttStatus_) mqttStatus_->stop();
     if (mqttClient_) {
         controlChannel_->announceOffline();
         mqttClient_->stop();  // no new commands during shutdown

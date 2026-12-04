@@ -66,6 +66,24 @@ wait $EVENTS
 check "channel down event" "$(sed -n 1p events.txt)" '"state":"down"'
 check "channel recovery event" "$(sed -n 2p events.txt)" '"state":"healthy"'
 
+echo "== assignment topics: video/status and video/control"
+# Shared-topic command: shared <payload>; prints the ack from video/control/ack
+shared() {
+    mosquitto_sub "${A[@]}" -t video/control/ack -C 1 -W 3 > shared_ack.txt 2>&1 &
+    local sub=$!
+    sleep 0.3
+    mosquitto_pub "${A[@]}" -q 1 -t video/control -m "$1"
+    wait $sub
+    cat shared_ack.txt
+}
+VSTATUS=$(mosquitto_sub "${A[@]}" -t video/status -C 1 -W 8)
+check "video/status carries the status" "$VSTATUS" "\"deviceId\":\"$DEVICE\""
+check "video/status has the spec sections" "$VSTATUS" '"sync_status":{'
+check "bare stop on video/control" "$(shared stop)" '"ok":true'
+check "recording really stopped" "$(request "${A[@]}" -- '{"command":"ping"}')" '"recording":false'
+check "JSON start on video/control" "$(shared '{"command":"start"}')" '"ok":true'
+check "unknown word is rejected" "$(shared launch)" '"ok":false'
+
 echo "== broker restart"
 kill "$BROKER"; wait "$BROKER" 2>/dev/null; sleep 1
 start_broker plain.conf
@@ -80,7 +98,36 @@ start_collector out2 --mqtt-host 127.0.0.1 --mqtt-port "$PORT"
 check "online again after restart" "$(mosquitto_sub "${A[@]}" -t "gmsl/$DEVICE/online" -C 1 -W 2)" "true"
 kill -9 "$COLLECTOR"; wait "$COLLECTOR" 2>/dev/null; sleep 1
 check "crash publishes the Will" "$(mosquitto_sub "${A[@]}" -t "gmsl/$DEVICE/online" -C 1 -W 2)" "false"
+
+echo "== status server: GET /status and POST /control through the broker"
+API=http://127.0.0.1:18080
+python3 "$ROOT/server/status_server.py" --host 127.0.0.1 --port 18080 --data-dir apidata --quiet \
+    --mqtt-host 127.0.0.1 --mqtt-port "$PORT" --control-timeout 3 > api-server.log 2>&1 &
+SERVER=$!; PIDS+=("$SERVER")
+sleep 0.7
+api() {  # api <method> <path> [json body]; prints "<http code> <body>"
+    curl -s -o api.out -w '%{http_code}' -X "$1" "$API$2" -H 'Content-Type: application/json' ${3:+-d "$3"}
+    echo " $(cat api.out)"
+}
+printf '{"status":{"baseUrl":"%s","intervalSec":0.5,"allowShortInterval":true}}' "$API" > api.json
+"$BIN" --config api.json --device-id "$DEVICE" --output api --resolution 320x240 --channels 2 --segment 1 \
+    --mqtt-host 127.0.0.1 --mqtt-port "$PORT" --log-level warn > api.log 2>&1 &
+COLLECTOR=$!; PIDS+=("$COLLECTOR")
+sleep 2.5
+STATUS="$(api GET /status)"
+check "GET /status returns the device" "$STATUS" "\"deviceId\": \"$DEVICE\""
+check "status lists saved files" "$STATUS" "\"file\": \"ch0/ch0_seg"
+check "POST /control stop is carried out" "$(api POST /control '{"command":"stop"}')" '"ok": true'
+sleep 1
+check "the next report shows idle" "$(api GET /status)" '"state": "idle"'
+check "POST /control start is carried out" "$(api POST /control '{"command":"start"}')" "200 "
+check "parameters pass through" "$(api POST /control '{"command":"set_fps","params":{"fps":25}}')" '"ok": true'
+check "a rejected command is 422" "$(api POST /control '{"command":"set_fps","params":{"fps":120}}')" "422 "
+kill -INT "$COLLECTOR"; wait "$COLLECTOR"
+check "no device on the broker is 504" "$(api POST /control "{\"command\":\"stop\",\"deviceId\":\"$DEVICE\"}")" "504 "
 kill "$BROKER"; wait "$BROKER" 2>/dev/null
+check "no broker is 502" "$(api POST /control "{\"command\":\"stop\",\"deviceId\":\"$DEVICE\"}")" "502 "
+kill "$SERVER"; wait "$SERVER" 2>/dev/null
 
 echo '{"mqtt":{"tls":{"enabled":true}},"status":{"enabled":false}}' > probe.json
 if ! "$BIN" --config probe.json --print-config > /dev/null 2>&1; then
@@ -129,7 +176,7 @@ else
     PIDS+=("$!")
     sleep 0.7
     https_run() {  # https_run <name> <token> <ca file>; prints the exit code and reporting stats
-        printf '{"status":{"baseUrl":"https://localhost:18443","caFile":"%s","authToken":"%s","intervalSec":0.3},"mqtt":{"enabled":false}}' "$3" "$2" > "$1.json"
+        printf '{"status":{"baseUrl":"https://localhost:18443","caFile":"%s","authToken":"%s","intervalSec":0.3,"allowShortInterval":true},"mqtt":{"enabled":false}}' "$3" "$2" > "$1.json"
         "$BIN" --config "$1.json" --device-id "$DEVICE" --output "$1" --resolution 320x240 --channels 1 --duration 1.5 --log-level error > "$1.log" 2>&1
         echo "exit=$? $(python3 -c "import json;print(json.load(open(__import__('glob').glob('$1/run_*/run_summary.json')[0]))['statusReporting'])" 2>&1)"
     }

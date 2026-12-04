@@ -5,7 +5,7 @@ A C++17 application that collects 4 GMSL camera channels (2 MP, 20–30 fps) tog
 - **Synchronized capture**: each channel captures asynchronously on its own thread, and capture timestamps across all channels stay within **2 ms**. Measured maximum over 30 s at 30 fps × 4 channels: **783 µs**.
 - **H.264 encoding**: libx264. Files are split at a fixed interval, and every channel splits on the same frame set.
 - **Sensors**: temperature 1 Hz, humidity 1 Hz, 3-axis acceleration 100 Hz, on the same monotonic clock as the video.
-- **Remote integration**: status reports via HTTP POST (OpenAPI server), control commands via MQTT. The whole system runs with Docker Compose.
+- **Remote integration**: status reports via HTTP POST every 20–30 s to an OpenAPI server, which serves `GET /status` and forwards `POST /control` to the collector over MQTT. The whole system runs with Docker Compose.
 - **Self-recovery**: a channel that stops delivering is detected and reconnected with backoff while the others keep recording. MQTT and HTTP reconnect too.
 
 Beyond the assignment: MP4 output, disk retention, Prometheus metrics and a Grafana dashboard, TLS and token auth, a V4L2 backend for real cameras, GitHub Actions CI, a 4-channel preview and a sensor alignment tool. See [§8](#8-additional-features).
@@ -15,7 +15,7 @@ Beyond the assignment: MP4 output, disk retention, Prometheus metrics and a Graf
 | [docs/DESIGN.md](docs/DESIGN.md) | Architecture, class & sequence diagrams, design rationale, SOLID mapping (Korean) |
 | [docs/DEVLOG.md](docs/DEVLOG.md) | Problem-solving log: bugs found, root-cause analysis, measurements (Korean) |
 | [docs/GOOD_CODE.md](docs/GOOD_CODE.md) | Essay: what "good code" means (Korean) |
-| [server/openapi.yaml](server/openapi.yaml) | Status reporting API specification (spec-first) |
+| [server/openapi.yaml](server/openapi.yaml) | Status and control API specification (spec-first) |
 
 ---
 
@@ -98,18 +98,36 @@ mkdir -p output-docker && HOST_UID=$(id -u) HOST_GID=$(id -g) docker compose up 
 | `collector` | — | The collector. Writes to `./output-docker` |
 | `status-mock` (profile `mock`) | http://localhost:4010 | Prism mock server generated from `openapi.yaml` alone (contract check) |
 
-MQTT control examples (uses the broker container; nothing to install locally):
+The collector reports its status to the server every 20 s (`status.intervalSec`, 20–30 s). Read the latest one, including fps, queue lengths, the saved files (`storage.files`), sync and sensor status:
+
+```bash
+curl -s http://localhost:8080/status
+```
+
+Control through the server: `POST /control` publishes the command to the collector over MQTT and returns the collector's ack (`start` and `stop` start and stop recording; any command in the table below passes through by name):
+
+```bash
+curl -s -X POST http://localhost:8080/control -H 'Content-Type: application/json' -d '{"command":"stop"}'
+```
+
+```bash
+curl -s -X POST http://localhost:8080/control -H 'Content-Type: application/json' -d '{"command":"set_fps","params":{"fps":25}}'
+```
+
+| `POST /control` reply | Meaning |
+|---|---|
+| 200 | The collector carried out the command; `ack` holds its reply |
+| 422 | The collector rejected it (e.g. fps out of range); `error` says why |
+| 504 | No ack within 5 s: the collector is not connected to the broker |
+| 502 / 503 | Broker unreachable / server started without `--mqtt-host` |
+| 400 / 404 | Invalid body or several devices and no `deviceId` / no device has reported yet |
+
+With several collectors, name one: `?deviceId=` on `GET /status`, `"deviceId"` in the `POST /control` body. Before the first report (20 s after start), name the device too.
+
+The same commands can also go straight to the broker, without the server:
 
 ```bash
 scripts/send_command.sh set_fps '{"fps":25}'
-```
-
-```bash
-scripts/send_command.sh stop_recording
-```
-
-```bash
-curl -s http://localhost:8080/api/v1/devices/gmsl-sim-01/status/latest
 ```
 
 | Command (`gmsl/<deviceId>/cmd`) | Parameters | Effect |
@@ -124,6 +142,29 @@ curl -s http://localhost:8080/api/v1/devices/gmsl-sim-01/status/latest
 | `inject_link_failure` | `channel`, `seconds` | Simulated hardware only: drops one camera link to exercise recovery |
 
 Every command is answered on `gmsl/<deviceId>/cmd/ack` with `{"id","command","ok","message","data"}`, including an error reply for malformed JSON. Connection state is kept as a retained message on `gmsl/<deviceId>/online`; on an abnormal disconnect the broker publishes `"false"` via the Last Will.
+
+MQTT topics:
+
+| Topic | Direction | Content |
+|---|---|---|
+| `video/status` | collector → | Status document every 5 s (`mqtt.statusIntervalSec`), retained |
+| `video/control` | → collector | `start`, `stop` as a bare word, or any command as JSON; ack on `video/control/ack` |
+| `gmsl/<deviceId>/cmd` | → collector | Command JSON addressed to one device (used by `POST /control`) |
+| `gmsl/<deviceId>/cmd/ack` | collector → | Ack for each command |
+| `gmsl/<deviceId>/online` | collector → | `true` / `false`, retained, Last Will |
+| `gmsl/<deviceId>/event` | collector → | Channel down / recovered |
+
+`video/status` and `video/control` are the topics the assignment names. They are not per device, so with several collectors on one broker give each its own (`mqtt.statusTopic`, `mqtt.controlTopic`; empty disables one).
+
+```bash
+docker compose exec mosquitto mosquitto_pub -t video/control -m stop
+```
+
+```bash
+docker compose exec mosquitto mosquitto_sub -t video/status -C 1
+```
+
+The status document, over HTTP and MQTT alike, starts with the three sections of the assignment's example: `channel_status` (`id`, `fps`, `queue_length`), `sync_status` (`max_offset_ms`, `locked`) and `sensor_status` (`temperature`, `humidity`, `acceleration`). `sync_status` describes the last 300 sets (10 s at 30 fps), so one bad set does not mark the system unsynchronized forever; `locked` is true when most recent sets are complete and every complete one is within 2 ms. `acceleration` is the magnitude with gravity removed (about 0 at rest). The detailed counters follow under `video`, `sync`, `sensors`, `control` and `storage`.
 
 ## 3. Verifying synchronization
 
@@ -189,11 +230,11 @@ scripts/run_tests.sh --sanitize
 
 | Suite | Count | Covers |
 |---|---|---|
-| C++ unit (`-L unit`) | 116 | Queue, buffer pool, histogram, sync algorithm (incl. an arrival-order-independence property test), channel supervisor, MP4 muxer, retention, pixel formats, device camera (fake device), Prometheus format, segment scheduler, MQTT codec (byte-exact against the spec), command parsing & dispatch, controller input validation, sensors, x264 (SPS/PPS/IDR), channel recorder, status reporter (backoff), config & CLI |
-| C++ integration (`-L integration`) | 25 | Full pipeline (skew, splitting and bitstream verified from files), channel recovery after a link failure, metrics endpoint, missing V4L2 devices, FSYNC vs free-run, margin under 2× jitter, HTTP reporting (in-process server; capture unaffected when the server is down), MQTT (fake broker over real TCP: command & ack, reconnect & resubscribe, keep-alive, remote control of a running pipeline) |
-| Python | 9 | Status server contract tests (`server/test_status_server.py`) |
-| Python smoke | 38 checks | Whole system with real processes (`scripts/smoke_test.py`): starts the status server and collector as separate processes and checks exit codes, output files, `verify_sync.py`, `inspect_h264.py`, reports received by the server, `run_summary.json`, rejection of invalid config, graceful shutdown on SIGINT, MP4 output, the storage limit, and restarts keeping earlier recordings |
-| Real broker | 13 checks, 22 with TLS | `scripts/test_real_broker.sh` against real Mosquitto: commands, events, broker restart, Last Will; a TLS build adds MQTT over TLS and HTTPS, including rejected certificates and tokens |
+| C++ unit (`-L unit`) | 126 | Queue, buffer pool, histogram, sync algorithm (incl. an arrival-order-independence property test), sync window and `locked`, channel supervisor, MP4 muxer, retention, saved-file list, pixel formats, device camera (fake device), Prometheus format, segment scheduler, MQTT codec (byte-exact against the spec), command parsing & dispatch, controller input validation, sensors, x264 (SPS/PPS/IDR), channel recorder, status reporter (backoff), config & CLI (incl. the 20–30 s report interval) |
+| C++ integration (`-L integration`) | 26 | Full pipeline (skew, splitting and bitstream verified from files), channel recovery after a link failure, metrics endpoint, missing V4L2 devices, FSYNC vs free-run, margin under 2× jitter, HTTP reporting (in-process server; capture unaffected when the server is down), MQTT (fake broker over real TCP: command & ack, reconnect & resubscribe, keep-alive, remote control of a running pipeline, `video/status` and `video/control`) |
+| Python | 25 | Status server contract tests (`server/test_status_server.py`): reports, `GET /status`, `POST /control` against an in-process MQTT broker that answers like the collector (ack matching, rejection, device offline, broker down), MQTT encoding |
+| Python smoke | 39 checks | Whole system with real processes (`scripts/smoke_test.py`): starts the status server and collector as separate processes and checks exit codes, output files, `verify_sync.py`, `inspect_h264.py`, reports received by the server, `run_summary.json`, rejection of invalid config, graceful shutdown on SIGINT, MP4 output, the storage limit, and restarts keeping earlier recordings |
+| Real broker | 28 checks, 37 with TLS | `scripts/test_real_broker.sh` against real Mosquitto: commands, events, `video/status` and `video/control`, broker restart, Last Will, and `GET /status` / `POST /control` from the status server through the broker to a running collector; a TLS build adds MQTT over TLS and HTTPS, including rejected certificates and tokens |
 
 The smoke test can also be run on its own (defaults: 4ch, 1920×1080, 30 fps, 8 s):
 
@@ -201,7 +242,7 @@ The smoke test can also be run on its own (defaults: 4ch, 1920×1080, 30 fps, 8 
 python3 scripts/smoke_test.py --bin build/src/gmsl_collector
 ```
 
-All 141 C++ tests pass in Release (with and without TLS), **AddressSanitizer + UBSan** and **ThreadSanitizer** builds, with zero sanitizer reports. The GCC 11 TSan false positive on `condition_variable::wait_for` and its workaround are described in [DEVLOG §6](docs/DEVLOG.md#6-threadsanitizer가-경고-450개를-냈다-도구-버그-확인과-우회).
+All 152 C++ tests pass in Release (with and without TLS), **AddressSanitizer + UBSan** and **ThreadSanitizer** builds, with zero sanitizer reports. The GCC 11 TSan false positive on `condition_variable::wait_for` and its workaround are described in [DEVLOG §6](docs/DEVLOG.md#6-threadsanitizer가-경고-450개를-냈다-도구-버그-확인과-우회).
 
 All tests run with `ctest` alone — no external broker or server. The MQTT integration tests use an in-process broker (`tests/support/FakeMqttBroker`) that speaks real MQTT 3.1.1 over TCP.
 

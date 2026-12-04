@@ -50,7 +50,8 @@
   "status": {
     "enabled": true,
     "baseUrl": "http://localhost:8080",
-    "intervalSec": 5,
+    // 20-30 s as the assignment requires; shorter only with "allowShortInterval": true (tests).
+    "intervalSec": 20,
     "timeoutMs": 2000,
     "authToken": "",
     "caFile": ""
@@ -61,6 +62,10 @@
     "host": "localhost",
     "port": 1883,
     "keepAliveSec": 30,
+    // Topics named in the assignment (also gmsl/<deviceId>/cmd, cmd/ack, online, event).
+    "controlTopic": "video/control",
+    "statusTopic": "video/status",
+    "statusIntervalSec": 5,
     // Needs a build with -DGMSL_ENABLE_TLS=ON.
     "tls": { "enabled": false, "caFile": "", "certFile": "", "keyFile": "", "verifyPeer": true }
   },

@@ -9,7 +9,7 @@ SensorSampler::SensorSampler(const IClock& clock) : clock_(clock) {}
 
 SensorSampler::~SensorSampler() { stop(); }
 
-void SensorSampler::addSensor(std::unique_ptr<ISensor> sensor) { sensors_.push_back(std::move(sensor)); }
+void SensorSampler::addSensor(std::unique_ptr<ISensorSource> sensor) { sensors_.push_back(std::move(sensor)); }
 
 void SensorSampler::addSink(ISensorSampleSink& sink) { sinks_.push_back(&sink); }
 

@@ -28,9 +28,9 @@ struct SensorSample {
 
 /// A pollable sensor. A real implementation would read I2C/SPI (e.g. SHT3x,
 /// BMI088) — typically through the camera module's MCU over the GMSL back channel.
-class ISensor {
+class ISensorSource {
 public:
-    virtual ~ISensor() = default;
+    virtual ~ISensorSource() = default;
     virtual std::shared_ptr<const SensorDescriptor> descriptor() const = 0;
     virtual SensorSample read(TimestampNs now) = 0;
 };

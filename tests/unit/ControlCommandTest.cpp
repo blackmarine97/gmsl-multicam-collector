@@ -2,8 +2,18 @@
 
 #include "control/ControlCommand.hpp"
 #include "control/RecordingCommands.hpp"
+#include "net/MqttControlChannel.hpp"
 
 using namespace gmsl;
+
+TEST(SharedControlTopic, BareWordsBecomeCommands) {
+    EXPECT_EQ(nlohmann::json::parse(normalizeSharedCommand("start")), (nlohmann::json{{"command", "start"}}));
+    EXPECT_EQ(nlohmann::json::parse(normalizeSharedCommand(" \"stop\"\n")), (nlohmann::json{{"command", "stop"}}));
+    const std::string json = R"({"command":"set_fps","params":{"fps":25}})";
+    EXPECT_EQ(normalizeSharedCommand(json), json) << "JSON passes through untouched";
+    EXPECT_EQ(normalizeSharedCommand("st op"), "st op") << "not a single word: left for the parser to reject";
+    EXPECT_EQ(normalizeSharedCommand(""), "");
+}
 
 namespace {
 /// Hand-written fake: records calls, lets tests script rejections.
@@ -67,6 +77,10 @@ TEST(CommandDispatcher, RoutesToHandlersAndValidatesParams) {
     EXPECT_TRUE(d.dispatch({"", "stop_recording", {}}).ok);
     EXPECT_FALSE(control.recording);
     EXPECT_TRUE(d.dispatch({"", "start_recording", {}}).ok);
+    EXPECT_TRUE(control.recording);
+    EXPECT_TRUE(d.dispatch({"", "stop", {}}).ok) << "the assignment's name for stop_recording";
+    EXPECT_FALSE(control.recording);
+    EXPECT_TRUE(d.dispatch({"", "start", {}}).ok);
     EXPECT_TRUE(control.recording);
 
     EXPECT_TRUE(d.dispatch({"", "set_fps", {{"fps", 25}}}).ok);

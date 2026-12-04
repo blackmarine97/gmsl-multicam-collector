@@ -6,12 +6,13 @@
 
 #include "app/RecordingController.hpp"
 #include "capture/ChannelSupervisor.hpp"
-#include "capture/ICameraSource.hpp"
+#include "capture/IVideoSource.hpp"
 #include "net/MqttClient.hpp"
 #include "net/MqttControlChannel.hpp"
 #include "net/StatusReporter.hpp"
 #include "sensor/SensorRecorder.hpp"
 #include "storage/ChannelRecorder.hpp"
+#include "storage/RecentSegments.hpp"
 #include "storage/SegmentRetention.hpp"
 #include "sync/SyncMonitor.hpp"
 #include "sync/SyncStage.hpp"
@@ -28,7 +29,7 @@ public:
         const IClock* clock{nullptr};
         std::string syncMode;
         std::string resolution;
-        std::vector<ICameraSource*> cameras;
+        std::vector<IVideoSource*> cameras;
         std::vector<ChannelRecorder*> recorders;
         SyncStage* syncStage{nullptr};
         SyncMonitor* syncMonitor{nullptr};
@@ -39,6 +40,8 @@ public:
         MqttControlChannel* controlChannel{nullptr};  // optional
         ChannelSupervisor* supervisor{nullptr};       // optional
         SegmentRetention* retention{nullptr};         // optional
+        const RecentSegments* segments{nullptr};      // optional: saved file list
+        std::string runDirectory;                     // optional: run_<UTC> the files are in
     };
 
     explicit StatusAggregator(Sources sources);

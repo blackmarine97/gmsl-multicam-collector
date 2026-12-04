@@ -88,13 +88,19 @@ jobs:
           docker compose up --build -d collector
       - name: Status reports reach the server
         run: |
+          # The first report comes after the 20 s reporting interval.
           for i in $(seq 1 30); do
-            curl -fs http://localhost:8080/api/v1/devices/gmsl-sim-01/status/latest > status.json && break
+            curl -fs http://localhost:8080/status > status.json && break
             sleep 2
           done
           python3 -c "import json; d=json.load(open('status.json')); assert d['state']=='recording'; print(d['sync'])"
       - name: MQTT command is acknowledged
         run: bash scripts/send_command.sh set_fps '{"fps":25}' | tee ack.txt && grep -q '"ok":true' ack.txt
+      - name: Control through the server
+        run: |
+          curl -fs -X POST http://localhost:8080/control -H 'Content-Type: application/json' \
+               -d '{"command":"set_fps","params":{"fps":30}}' | tee control.json
+          python3 -c "import json; assert json.load(open('control.json'))['ack']['ok']"
       - name: Stop and verify the recording
         run: |
           sleep 15

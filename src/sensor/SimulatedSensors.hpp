@@ -2,12 +2,12 @@
 
 #include <random>
 
-#include "sensor/ISensor.hpp"
+#include "sensor/ISensorSource.hpp"
 
 namespace gmsl {
 
 /// Temperature in degC: slow bounded random walk + measurement noise.
-class SimulatedTemperatureSensor final : public ISensor {
+class SimulatedTemperatureSensor final : public ISensorSource {
 public:
     SimulatedTemperatureSensor(std::string id, double rateHz, std::uint64_t seed, double baseC = 25.0);
     std::shared_ptr<const SensorDescriptor> descriptor() const override { return descriptor_; }
@@ -21,7 +21,7 @@ private:
 };
 
 /// Relative humidity in %RH, clamped to [0, 100].
-class SimulatedHumiditySensor final : public ISensor {
+class SimulatedHumiditySensor final : public ISensorSource {
 public:
     SimulatedHumiditySensor(std::string id, double rateHz, std::uint64_t seed, double basePct = 45.0);
     std::shared_ptr<const SensorDescriptor> descriptor() const override { return descriptor_; }
@@ -35,7 +35,7 @@ private:
 };
 
 /// 3-axis acceleration in m/s^2: gravity on z + engine-like vibration + noise.
-class SimulatedAccelerometer final : public ISensor {
+class SimulatedAccelerometer final : public ISensorSource {
 public:
     SimulatedAccelerometer(std::string id, double rateHz, std::uint64_t seed);
     std::shared_ptr<const SensorDescriptor> descriptor() const override { return descriptor_; }

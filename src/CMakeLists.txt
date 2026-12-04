@@ -11,7 +11,7 @@ function(gmsl_module name)
 endfunction()
 
 gmsl_module(gmsl_core
-    SOURCES core/Clock.cpp core/FrameBufferPool.cpp core/Histogram.cpp core/Logger.cpp core/TimeFormat.cpp
+    SOURCES core/Clock.cpp core/FrameBufferPool.cpp core/Histogram.cpp core/Logger.cpp core/PeriodicTask.cpp core/TimeFormat.cpp
             ${GMSL_TSAN_SHIM}
     DEPS Threads::Threads)
 
@@ -31,7 +31,7 @@ gmsl_module(gmsl_codec
 
 gmsl_module(gmsl_storage
     SOURCES storage/SegmentScheduler.cpp storage/SegmentManifest.cpp storage/SegmentFileWriter.cpp storage/Mp4SegmentFileWriter.cpp storage/SegmentRetention.cpp
-            storage/RunDirectory.cpp
+            storage/RunDirectory.cpp storage/RecentSegments.cpp
             storage/ChannelRecorder.cpp storage/RecordingDispatcher.cpp
     DEPS gmsl_core gmsl_sync)
 

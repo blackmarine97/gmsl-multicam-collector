@@ -115,6 +115,9 @@ private:
 void registerRecordingCommands(CommandDispatcher& dispatcher, IRecordingControl& control) {
     dispatcher.registerHandler("start_recording", std::make_unique<StartRecording>(control));
     dispatcher.registerHandler("stop_recording", std::make_unique<StopRecording>(control));
+    // The assignment's names for the same two commands (video/control <- start/stop).
+    dispatcher.registerHandler("start", std::make_unique<StartRecording>(control));
+    dispatcher.registerHandler("stop", std::make_unique<StopRecording>(control));
     dispatcher.registerHandler(
         "set_fps", std::make_unique<NumericSetter>("fps", "change capture frame rate (20-30)",
                                                    [&control](double v) { return control.setFrameRate(v); }));

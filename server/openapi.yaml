@@ -3,16 +3,103 @@ info:
   title: GMSL Collector Status API
   version: 1.0.0
   description: |
-    Receives periodic status reports from GMSL collector devices (HTTP POST)
-    and exposes them for dashboards / monitoring.
+    Receives periodic status reports from GMSL collector devices (HTTP POST,
+    every 20-30 s), exposes them for monitoring (`GET /status`) and forwards
+    control commands to the devices (`POST /control`).
 
     Spec-first: this file is the contract. `status_server.py` implements it,
     and the C++ `StatusAggregator` produces `DeviceStatus` documents.
-    Remote *control* is deliberately not part of this API — it goes over MQTT
-    (`gmsl/{deviceId}/cmd`), so devices behind NAT need no inbound port.
+    Control travels server -> device over MQTT (`gmsl/{deviceId}/cmd`, ack on
+    `gmsl/{deviceId}/cmd/ack`), so devices behind NAT need no inbound port.
 servers:
   - url: http://localhost:8080
 paths:
+  /status:
+    get:
+      summary: Latest status of the collector
+      description: |
+        With one device reporting, `deviceId` may be left out.
+        Includes queue lengths, fps, the saved files (`storage.files`), sync and sensor status.
+      operationId: getStatus
+      parameters:
+        - name: deviceId
+          in: query
+          required: false
+          schema: { type: string, pattern: "^[A-Za-z0-9._-]{1,64}$" }
+      responses:
+        "200":
+          description: Last report received
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeviceStatus"
+        "400":
+          description: Several devices report and none was named, or the deviceId is invalid
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: The device (or any device) has not reported yet
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /control:
+    post:
+      summary: Send a control command to the collector
+      description: |
+        Forwarded over MQTT; the response carries the device's own ack.
+        `start` and `stop` start and stop recording. Every other collector command
+        (`set_fps`, `set_segment_duration`, `set_bitrate`, `force_keyframe`, `report_status`, `ping`, ...)
+        passes through by name. With one device reporting, `deviceId` may be left out.
+      operationId: sendControl
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ControlRequest"
+            examples:
+              stop: { value: { command: stop } }
+              setFps: { value: { command: set_fps, params: { fps: 25 }, deviceId: gmsl-sim-01 } }
+      responses:
+        "200": { $ref: "#/components/responses/ControlAccepted" }
+        "400": { $ref: "#/components/responses/ControlError" }
+        "401": { $ref: "#/components/responses/ControlError" }
+        "404": { $ref: "#/components/responses/ControlError" }
+        "422": { $ref: "#/components/responses/ControlRejected" }
+        "502": { $ref: "#/components/responses/ControlError" }
+        "503": { $ref: "#/components/responses/ControlError" }
+        "504": { $ref: "#/components/responses/ControlError" }
+      security:
+        - {}
+        - bearerAuth: []
+  /api/v1/devices/{deviceId}/control:
+    parameters:
+      - $ref: "#/components/parameters/DeviceId"
+    post:
+      summary: Send a control command to one device
+      description: Same as `POST /control` with the device in the path.
+      operationId: sendDeviceControl
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ControlRequest"
+      responses:
+        "200": { $ref: "#/components/responses/ControlAccepted" }
+        "400": { $ref: "#/components/responses/ControlError" }
+        "401": { $ref: "#/components/responses/ControlError" }
+        "409": { $ref: "#/components/responses/ControlError" }
+        "422": { $ref: "#/components/responses/ControlRejected" }
+        "502": { $ref: "#/components/responses/ControlError" }
+        "503": { $ref: "#/components/responses/ControlError" }
+        "504": { $ref: "#/components/responses/ControlError" }
+      security:
+        - {}
+        - bearerAuth: []
   /health:
     get:
       summary: Liveness probe
@@ -129,8 +216,63 @@ components:
     bearerAuth:
       type: http
       scheme: bearer
-      description: Required on reports only when the server runs with --auth-token.
+      description: Required on reports and control only when the server runs with --auth-token.
+  responses:
+    ControlAccepted:
+      description: The device carried out the command
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ControlResult"
+    ControlRejected:
+      description: The device answered but rejected the command (e.g. fps out of range)
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Error"
+              - $ref: "#/components/schemas/ControlResult"
+    ControlError:
+      description: |
+        400 invalid body or ambiguous device, 401 token, 404 no device has reported,
+        409 deviceId in body differs from the path, 502 broker unreachable,
+        503 server started without --mqtt-host, 504 no ack from the device in time
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
   schemas:
+    ControlRequest:
+      type: object
+      required: [command]
+      properties:
+        command:
+          type: string
+          description: start | stop | any collector command name
+          example: stop
+        params:
+          type: object
+          additionalProperties: true
+          example: { fps: 25 }
+        deviceId:
+          type: string
+          pattern: "^[A-Za-z0-9._-]{1,64}$"
+          description: Optional when exactly one device has reported
+    ControlResult:
+      type: object
+      required: [deviceId, command, ack]
+      properties:
+        deviceId: { type: string }
+        command: { type: string, description: command name sent to the device, example: stop_recording }
+        ack:
+          type: object
+          description: The device's reply on gmsl/{deviceId}/cmd/ack
+          properties:
+            id: { type: string }
+            command: { type: string }
+            ok: { type: boolean }
+            message: { type: string }
+            data: { type: object, additionalProperties: true }
     DeviceSummary:
       type: object
       required: [deviceId, lastSeen, reports]
@@ -152,7 +294,31 @@ components:
     DeviceStatus:
       type: object
       required: [deviceId, timestamp, uptimeSec, state, video, sync, sensors, control]
+      description: |
+        `channel_status`, `sync_status` and `sensor_status` follow the status example of the
+        assignment field for field; `video`, `sync` and `sensors` carry the same data in detail.
       properties:
+        channel_status:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: integer, example: 0 }
+              fps: { type: number, example: 29.97 }
+              queue_length: { type: integer, description: frames waiting for this channel's encoder, example: 0 }
+        sync_status:
+          type: object
+          description: Current sync state, over the last 300 sets (10 s at 30 fps)
+          properties:
+            max_offset_ms: { type: number, description: largest inter-channel offset of a complete set in the window, example: 0.72 }
+            locked: { type: boolean, description: "most recent sets are complete and every complete one is within the 2 ms threshold" }
+        sensor_status:
+          type: object
+          description: Latest value per sensor type, null before the first sample
+          properties:
+            temperature: { type: number, nullable: true, description: degC, example: 24.5 }
+            humidity: { type: number, nullable: true, description: "%RH", example: 45.2 }
+            acceleration: { type: number, nullable: true, description: "m/s^2, magnitude with gravity removed (0 at rest)", example: 0.03 }
         deviceId: { type: string, example: gmsl-sim-01 }
         timestamp: { type: string, format: date-time, description: device wall clock (UTC) }
         uptimeSec: { type: number }
@@ -183,6 +349,7 @@ components:
             mqttConnected: { type: boolean }
             commandsReceived: { type: integer }
             commandsRejected: { type: integer }
+            statusPublished: { type: integer, description: status messages published on the MQTT status topic }
         storage:
           type: object
           properties:
@@ -190,6 +357,20 @@ components:
             retainedBytes: { type: integer }
             segmentsDeleted: { type: integer, description: segment indices removed by the storage limit }
             bytesDeleted: { type: integer }
+            runDirectory: { type: string, example: run_20261204T142251, description: directory of this run inside the output directory }
+            filesClosed: { type: integer, description: video segment files saved so far in this run }
+            bytesClosed: { type: integer }
+            files:
+              type: array
+              description: The most recently saved video segments, oldest first (segments.csv lists them all)
+              items:
+                type: object
+                properties:
+                  channel: { type: integer }
+                  index: { type: integer }
+                  file: { type: string, example: ch0/ch0_seg000003.h264, description: relative to runDirectory }
+                  frames: { type: integer }
+                  bytes: { type: integer }
     ChannelStatus:
       type: object
       required: [channel, fps]
@@ -241,6 +422,10 @@ components:
         lateFrames: { type: integer }
         inputDropped: { type: integer }
         queueDepth: { type: integer }
+        windowSets: { type: integer, description: sets in the recent window behind `locked` }
+        windowCompleteSets: { type: integer }
+        windowMaxSkewUs: { type: integer }
+        locked: { type: boolean }
     SensorReading:
       type: object
       required: [id, type, unit, values]

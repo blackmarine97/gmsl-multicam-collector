@@ -1,7 +1,7 @@
 FROM python:3.12-slim
 
 WORKDIR /app
-COPY openapi.yaml status_server.py ./
+COPY openapi.yaml status_server.py mqtt_control.py ./
 
 ENV STATUS_HOST=0.0.0.0 \
     STATUS_PORT=8080 \

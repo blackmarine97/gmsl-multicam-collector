@@ -33,6 +33,6 @@ echo; python3 "$ROOT/scripts/inspect_h264.py" "$OUT" | tail -5
 echo; echo "== status server: devices"
 curl -s "http://127.0.0.1:$PORT/api/v1/devices"; echo
 echo "== latest status (sync section)"
-curl -s "http://127.0.0.1:$PORT/api/v1/devices/gmsl-sim-01/status/latest" |
-    python3 -c 'import json,sys; d=json.load(sys.stdin); print(json.dumps({"state":d["state"],"sync":d["sync"]}, indent=2))'
+curl -s "http://127.0.0.1:$PORT/status" |
+    python3 -c 'import json,sys; d=json.load(sys.stdin); print(json.dumps({"state":d["state"],"sync":d["sync"],"files":d["storage"].get("filesClosed")}, indent=2))'
 exit "${VERIFY_FAILED:-0}"

@@ -24,6 +24,10 @@ services:
   status-server:
     build: ./server
     ports: ["8080:8080"]
+    environment:
+      STATUS_MQTT_HOST: mosquitto  # POST /control is forwarded here
+    depends_on:
+      mosquitto: { condition: service_healthy }
     volumes:
       - status-data:/data
 

@@ -150,6 +150,47 @@ TEST(MqttControlIntegration, KeepAlivePingsAreSent) {
     client.stop();
 }
 
+/// The assignment's topics: status published on video/status, start/stop accepted on video/control.
+TEST(MqttControlIntegration, SharedTopicsCarryStatusAndStartStop) {
+    test::FakeMqttBroker broker;
+    AppConfig cfg;
+    cfg.deviceId = "rig3";
+    cfg.outputDir = (std::filesystem::temp_directory_path() / "gmsl_mqtt_shared_it").string();
+    std::filesystem::remove_all(cfg.outputDir);
+    cfg.video.width = 320;
+    cfg.video.height = 240;
+    cfg.video.encoderThreads = 1;
+    cfg.status.enabled = false;
+    cfg.mqtt.host = "127.0.0.1";
+    cfg.mqtt.port = broker.port();
+    cfg.mqtt.statusIntervalSec = 0.3;
+
+    Application app(cfg);
+    app.start();
+    ASSERT_TRUE(broker.waitForSubscription("video/control", 3s));
+
+    const auto status = broker.waitForPublish("video/status", 3s);
+    ASSERT_TRUE(status);
+    EXPECT_TRUE(status->retain) << "a new subscriber gets the latest status at once";
+    const auto doc = nlohmann::json::parse(status->payload);
+    EXPECT_EQ(doc["deviceId"], "rig3");
+    EXPECT_EQ(doc["channel_status"].size(), 4u);
+    EXPECT_TRUE(doc["sync_status"].contains("locked"));
+
+    auto send = [&](const std::string& payload) {
+        EXPECT_TRUE(broker.publishToClient("video/control", payload));
+        auto ack = broker.waitForPublish("video/control/ack", 2s);
+        return ack ? nlohmann::json::parse(ack->payload) : nlohmann::json();
+    };
+    EXPECT_EQ(send("stop")["ok"], true) << "a bare word is enough";
+    EXPECT_FALSE(app.control().isRecording());
+    EXPECT_EQ(send(R"({"command":"start"})")["ok"], true);
+    EXPECT_TRUE(app.control().isRecording());
+    EXPECT_EQ(send("launch")["ok"], false);
+    EXPECT_GE(app.status()["control"]["statusPublished"].get<int>(), 1);
+    app.stop();
+}
+
 /// Full stack: broker -> MQTT -> dispatcher -> RecordingController -> pipeline.
 TEST(MqttControlIntegration, RemoteCommandsChangeRunningPipeline) {
     test::FakeMqttBroker broker;

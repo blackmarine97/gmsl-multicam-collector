@@ -32,13 +32,14 @@ public:
     /// Reads a manifest written by an earlier run; malformed rows are skipped.
     static std::vector<SegmentEntry> load(const std::filesystem::path& file);
     void append(const SegmentEntry& entry);
-    /// Called after each append, outside the lock. Set before recording starts.
-    void onAppend(std::function<void(const SegmentEntry&)> handler) { onAppend_ = std::move(handler); }
+    /// Adds a handler called after each append, outside the lock, in the order added.
+    /// Register every handler before recording starts.
+    void onAppend(std::function<void(const SegmentEntry&)> handler) { onAppend_.push_back(std::move(handler)); }
 
 private:
     std::mutex mutex_;
     std::ofstream out_;
-    std::function<void(const SegmentEntry&)> onAppend_;
+    std::vector<std::function<void(const SegmentEntry&)>> onAppend_;
 };
 
 }  // namespace gmsl

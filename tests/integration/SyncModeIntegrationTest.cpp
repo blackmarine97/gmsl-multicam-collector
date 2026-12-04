@@ -55,6 +55,8 @@ TEST(SyncModeIntegration, FsyncKeepsEveryCompleteSetWithinTwoMilliseconds) {
     EXPECT_EQ(r.outOfSpecSets, 0u);
     EXPECT_LE(r.maxSkewUs, 2000);
     EXPECT_LE(r.partialSets, r.sets / 20) << "almost all sets complete";
+    EXPECT_TRUE(r.locked);
+    EXPECT_LE(r.windowMaxSkewUs, 2000);
 }
 
 /// Negative control: proves the 2 ms result comes from the shared trigger and
@@ -65,6 +67,7 @@ TEST(SyncModeIntegration, FreeRunCannotMeetTheRequirement) {
     const bool violates = r.outOfSpecSets > 0 || r.partialSets > r.sets / 2;
     EXPECT_TRUE(violates) << "complete=" << r.completeSets << " partial=" << r.partialSets
                           << " outOfSpec=" << r.outOfSpecSets << " max=" << r.maxSkewUs;
+    EXPECT_FALSE(r.locked) << "the status report must not claim sync it does not have";
 }
 
 /// Margin check: even with 2x the nominal sensor jitter, FSYNC stays in spec.

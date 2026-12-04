@@ -9,9 +9,98 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import mqtt_control
 import status_server
+from mqtt_control import MqttSettings
 
 SAMPLE = json.loads((Path(__file__).parent.parent / "samples" / "status_report.json").read_text())
+
+
+def start_server(**kwargs):
+    server = status_server.make_server("127.0.0.1", 0, None, quiet=True, **kwargs)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}"
+
+
+def http(base, method, path, body=None, headers=None):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(base + path, data=data, method=method,
+                                 headers={"Content-Type": "application/json", **(headers or {})})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status, json.loads(r.read() or b"null")
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read() or b"null")
+
+
+class FakeBroker:
+    """Just enough of an MQTT broker for the control path, with the device built in:
+    a command published on gmsl/<id>/cmd is answered on gmsl/<id>/cmd/ack the way the
+    collector answers it (unless `online` is False, which models a disconnected device)."""
+
+    KNOWN = {"start_recording", "stop_recording", "set_fps", "ping"}
+
+    def __init__(self):
+        self.online = True
+        self.commands = []  # (topic, payload dict) as received
+        self._subs = []     # (socket, topic)
+        self._lock = threading.Lock()
+        self._listener = socket.socket()
+        self._listener.bind(("127.0.0.1", 0))
+        self._listener.listen()
+        self.port = self._listener.getsockname()[1]
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def close(self):
+        self._listener.close()
+
+    def _accept(self):
+        while True:
+            try:
+                conn, _ = self._listener.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
+
+    def _serve(self, conn):
+        with conn:
+            try:
+                while True:
+                    kind, flags, body = mqtt_control.read_packet(conn)
+                    if kind == mqtt_control.CONNECT:
+                        conn.sendall(mqtt_control.packet(mqtt_control.CONNACK, 0, b"\x00\x00"))
+                    elif kind == mqtt_control.SUBSCRIBE:
+                        n = int.from_bytes(body[2:4], "big")
+                        with self._lock:
+                            self._subs.append((conn, body[4:4 + n].decode()))
+                        conn.sendall(mqtt_control.packet(mqtt_control.SUBACK, 0, body[:2] + bytes([body[4 + n]])))
+                    elif kind == mqtt_control.PUBLISH:
+                        topic, qos, packet_id, payload = mqtt_control.parse_publish(flags, body)
+                        if qos:
+                            conn.sendall(mqtt_control.puback_packet(packet_id))
+                        self._on_publish(topic, json.loads(payload))
+                    elif kind == mqtt_control.DISCONNECT:
+                        return
+            except (ConnectionError, OSError):
+                return
+            finally:
+                with self._lock:
+                    self._subs = [(c, t) for c, t in self._subs if c is not conn]
+
+    def _on_publish(self, topic, message):
+        with self._lock:
+            self.commands.append((topic, message))
+            subs = [c for c, t in self._subs if t == topic + "/ack"]
+        if not self.online or not topic.endswith("/cmd"):
+            return
+        ok = message["command"] in self.KNOWN
+        ack = {"id": message["id"], "command": message["command"], "ok": ok,
+               "message": "done" if ok else f"unknown command '{message['command']}'", "data": {}}
+        # A stray ack for another request first: the server must wait for its own id.
+        stray = {**ack, "id": "someone-else"}
+        for c in subs:
+            for a in (stray, ack):
+                c.sendall(mqtt_control.publish_packet(topic + "/ack", json.dumps(a).encode()))
 
 
 class StatusServerTest(unittest.TestCase):
@@ -25,6 +114,7 @@ class StatusServerTest(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.server.shutdown()
+        cls.server.server_close()
         cls.tmp.cleanup()
 
     def request(self, method, path, body=None, raw=None):
@@ -122,6 +212,7 @@ class AuthenticationTest(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.server.shutdown()
+        cls.server.server_close()
 
     def post(self, headers):
         dev = SAMPLE["deviceId"]
@@ -141,6 +232,149 @@ class AuthenticationTest(unittest.TestCase):
     def test_reads_stay_open(self):
         with urllib.request.urlopen(self.base + "/health", timeout=5) as r:
             self.assertEqual(r.status, 200)
+
+    def test_control_needs_the_token(self):
+        # Checked before anything else, so no broker is needed to see the 401.
+        self.assertEqual(http(self.base, "POST", "/control", {"command": "stop"})[0], 401)
+
+
+def report(base, device):
+    return http(base, "POST", f"/api/v1/devices/{device}/status", dict(SAMPLE, deviceId=device))
+
+
+class LatestStatusTest(unittest.TestCase):
+    """GET /status: the latest status of the collector, as the assignment names it."""
+
+    def setUp(self):
+        self.server, self.base = start_server()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def test_no_device_yet(self):
+        self.assertEqual(http(self.base, "GET", "/status")[0], 404)
+
+    def test_single_device_needs_no_id(self):
+        report(self.base, "cam-a")
+        code, status = http(self.base, "GET", "/status")
+        self.assertEqual(code, 200)
+        self.assertEqual(status["deviceId"], "cam-a")
+        for key in ("video", "sync", "sensors", "storage"):
+            self.assertIn(key, status)
+        self.assertIn("files", status["storage"], "saved file list")
+
+    def test_several_devices_need_an_id(self):
+        report(self.base, "cam-a")
+        report(self.base, "cam-b")
+        self.assertEqual(http(self.base, "GET", "/status")[0], 400)
+        code, status = http(self.base, "GET", "/status?deviceId=cam-b")
+        self.assertEqual((code, status["deviceId"]), (200, "cam-b"))
+        self.assertEqual(http(self.base, "GET", "/status?deviceId=ghost")[0], 404)
+        self.assertEqual(http(self.base, "GET", "/status?deviceId=a/b")[0], 400)
+
+
+class ControlTest(unittest.TestCase):
+    """POST /control forwarded over MQTT and answered with the device's ack."""
+
+    def setUp(self):
+        self.broker = FakeBroker()
+        self.server, self.base = start_server(mqtt=MqttSettings("127.0.0.1", self.broker.port, timeout_sec=1.0))
+        report(self.base, "cam-a")
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.broker.close()
+
+    def test_start_and_stop_reach_the_device(self):
+        code, body = http(self.base, "POST", "/control", {"command": "stop"})
+        self.assertEqual(code, 200, body)
+        self.assertEqual(body["command"], "stop_recording")
+        self.assertTrue(body["ack"]["ok"])
+        self.assertEqual(http(self.base, "POST", "/control", {"command": "start"})[0], 200)
+
+        topics = [t for t, _ in self.broker.commands]
+        self.assertEqual(topics, ["gmsl/cam-a/cmd", "gmsl/cam-a/cmd"])
+        sent = self.broker.commands[0][1]
+        self.assertEqual(sent["command"], "stop_recording")
+        self.assertTrue(sent["id"], "a request id so the ack can be matched")
+        self.assertEqual(body["ack"]["id"], sent["id"], "the stray ack for another id was skipped")
+
+    def test_other_commands_and_params_pass_through(self):
+        code, body = http(self.base, "POST", "/control", {"command": "set_fps", "params": {"fps": 25}, "deviceId": "cam-a"})
+        self.assertEqual(code, 200, body)
+        self.assertEqual(self.broker.commands[-1][1]["params"], {"fps": 25})
+
+    def test_device_scoped_route(self):
+        self.assertEqual(http(self.base, "POST", "/api/v1/devices/cam-z/control", {"command": "ping"})[0], 200)
+        self.assertEqual(self.broker.commands[-1][0], "gmsl/cam-z/cmd")
+        self.assertEqual(http(self.base, "POST", "/api/v1/devices/cam-z/control",
+                              {"command": "ping", "deviceId": "cam-a"})[0], 409)
+
+    def test_rejected_command_is_422(self):
+        code, body = http(self.base, "POST", "/control", {"command": "self_destruct"})
+        self.assertEqual(code, 422)
+        self.assertIn("unknown command", body["error"])
+        self.assertFalse(body["ack"]["ok"])
+
+    def test_disconnected_device_times_out(self):
+        self.broker.online = False
+        code, body = http(self.base, "POST", "/control", {"command": "stop"})
+        self.assertEqual(code, 504)
+        self.assertIn("no ack", body["error"])
+
+    def test_invalid_requests(self):
+        self.assertEqual(http(self.base, "POST", "/control", {"params": {}})[0], 400)
+        self.assertEqual(http(self.base, "POST", "/control", {"command": "stop", "params": [1]})[0], 400)
+        self.assertEqual(http(self.base, "POST", "/control", {"command": "stop", "deviceId": "a b"})[0], 400)
+        self.assertEqual(self.broker.commands, [], "nothing invalid reaches the broker")
+
+    def test_ambiguous_device(self):
+        report(self.base, "cam-b")
+        self.assertEqual(http(self.base, "POST", "/control", {"command": "stop"})[0], 400)
+
+
+class ControlWithoutBrokerTest(unittest.TestCase):
+    def test_disabled_without_mqtt(self):
+        server, base = start_server()
+        try:
+            self.assertEqual(http(base, "POST", "/control", {"command": "stop", "deviceId": "x"})[0], 503)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_unreachable_broker_is_502(self):
+        with socket.socket() as s:  # a port nobody listens on
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        server, base = start_server(mqtt=MqttSettings("127.0.0.1", port, timeout_sec=1.0))
+        try:
+            code, body = http(base, "POST", "/control", {"command": "stop", "deviceId": "x"})
+            self.assertEqual(code, 502)
+            self.assertIn("MQTT broker", body["error"])
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
+class MqttEncodingTest(unittest.TestCase):
+    """Byte-exact checks against MQTT 3.1.1 examples."""
+
+    def test_remaining_length(self):
+        for n, encoded in ((0, b"\x00"), (127, b"\x7f"), (128, b"\x80\x01"), (16383, b"\xff\x7f"),
+                           (16384, b"\x80\x80\x01"), (268435455, b"\xff\xff\xff\x7f")):
+            self.assertEqual(mqtt_control.encode_remaining_length(n), encoded, n)
+
+    def test_connect_with_credentials(self):
+        p = mqtt_control.connect_packet("c", 30, "u", "p")
+        self.assertEqual(p[:2], b"\x10\x13")
+        self.assertEqual(p[2:12], b"\x00\x04MQTT\x04\xc2\x00\x1e", "protocol, level 4, user+pass+clean, keep-alive")
+
+    def test_qos1_publish_round_trip(self):
+        p = mqtt_control.publish_packet("a/b", b"hi", qos=1, packet_id=7)
+        self.assertEqual(p[0], 0x32)
+        self.assertEqual(mqtt_control.parse_publish(p[0] & 0x0F, p[2:]), ("a/b", 1, 7, b"hi"))
 
 
 if __name__ == "__main__":

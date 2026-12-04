@@ -9,7 +9,7 @@
 #include <thread>
 
 #include "core/BoundedQueue.hpp"
-#include "sensor/ISensor.hpp"
+#include "sensor/ISensorSource.hpp"
 #include "storage/SegmentScheduler.hpp"
 
 namespace gmsl {

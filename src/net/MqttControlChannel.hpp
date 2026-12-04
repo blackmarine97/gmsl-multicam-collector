@@ -3,18 +3,31 @@
 #include <atomic>
 #include <string>
 
+#include <nlohmann/json.hpp>
+
 #include "control/ControlCommand.hpp"
 #include "net/MqttClient.hpp"
 
 namespace gmsl {
 
+/// Topics named in the assignment (§3.5). Configurable because a broker shared by
+/// several collectors needs one pair per device; empty disables a topic.
+struct SharedTopics {
+    std::string control{"video/control"};  // subscribe: start/stop (and any other command)
+    std::string status{"video/status"};    // publish: status document (retained)
+};
+
 /// Adapter MQTT <-> CommandDispatcher.
 ///   subscribe  gmsl/<deviceId>/cmd         command JSON
 ///   publish    gmsl/<deviceId>/cmd/ack     result JSON (always, also on errors)
 ///   publish    gmsl/<deviceId>/online      "true" on connect, "false" on clean stop or as Will (retained)
+///   subscribe  video/control               command JSON, or just "start" / "stop"
+///   publish    video/control/ack           result JSON
+///   publish    video/status                status JSON (retained), see publishStatus()
 class MqttControlChannel {
 public:
-    MqttControlChannel(mqtt::Client& client, const CommandDispatcher& dispatcher, std::string deviceId);
+    MqttControlChannel(mqtt::Client& client, const CommandDispatcher& dispatcher, std::string deviceId,
+                       SharedTopics shared = {});
 
     /// Registers topics and handlers on the client; call before client.start().
     void attach();
@@ -22,6 +35,9 @@ public:
     void announceOffline();
     /// Best-effort QoS 0 notification on gmsl/<deviceId>/event (e.g. channel down).
     void publishEvent(const nlohmann::json& event);
+    /// Publishes the status document on the shared status topic, retained so a new
+    /// subscriber gets the latest at once. False when not connected or disabled.
+    bool publishStatus(const nlohmann::json& status);
 
     static std::string commandTopic(const std::string& deviceId) { return "gmsl/" + deviceId + "/cmd"; }
     static std::string ackTopic(const std::string& deviceId) { return "gmsl/" + deviceId + "/cmd/ack"; }
@@ -30,6 +46,7 @@ public:
 
     std::uint64_t commandsReceived() const { return received_.load(); }
     std::uint64_t commandsRejected() const { return rejected_.load(); }
+    std::uint64_t statusPublished() const { return statusPublished_.load(); }
 
 private:
     void handle(const mqtt::PublishMessage& message);
@@ -37,8 +54,14 @@ private:
     mqtt::Client& client_;
     const CommandDispatcher& dispatcher_;
     const std::string deviceId_;
+    const SharedTopics shared_;
     std::atomic<std::uint64_t> received_{0};
     std::atomic<std::uint64_t> rejected_{0};
+    std::atomic<std::uint64_t> statusPublished_{0};
 };
+
+/// The command in a payload on the shared control topic: a JSON command, or a bare
+/// word such as "start" (surrounding whitespace and quotes ignored) for {"command": word}.
+std::string normalizeSharedCommand(const std::string& payload);
 
 }  // namespace gmsl

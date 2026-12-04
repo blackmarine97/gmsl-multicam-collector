@@ -61,7 +61,12 @@ struct SensorConfig {
 struct StatusConfig {
     bool enabled{true};
     std::string baseUrl{"http://localhost:8080"};
-    double intervalSec{5.0};
+    // The assignment requires one report every 20-30 s.
+    static constexpr double kMinIntervalSec = 20.0;
+    static constexpr double kMaxIntervalSec = 30.0;
+    double intervalSec{20.0};
+    /// Lets tests and demos report faster than kMinIntervalSec. Never set in production.
+    bool allowShortInterval{false};
     int timeoutMs{2000};
     std::string authToken;  // sent as a bearer token when not empty
     std::string caFile;     // https only; empty = system trust store
@@ -89,6 +94,11 @@ struct MqttConfig {
     std::string username;
     std::string password;
     MqttTlsConfig tls;
+    // Topics named in the assignment, next to the per-device gmsl/<deviceId>/... topics.
+    // Empty disables one. Several collectors on one broker need different topics.
+    std::string controlTopic{"video/control"};
+    std::string statusTopic{"video/status"};
+    double statusIntervalSec{5.0};
 };
 
 struct HealthConfig {

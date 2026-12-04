@@ -29,7 +29,7 @@
 | 채널 간 타임스탬프 차이 **≤ 2 ms** | ① 공유 FSYNC 트리거(하드웨어 동기 노출) ② 캡처 시각 기준 그룹핑(`FrameSynchronizer`) ③ 세트마다 skew 측정·판정·기록 ④ 외부 스크립트로 독립 검증 | §5 |
 | libx264 H.264 인코딩 | `IVideoEncoder` ← `X264Encoder`(pimpl). 채널당 인코더 스레드 1개 | §8 |
 | 정해진 간격마다 파일 분할 | `SegmentScheduler`가 세트 단위로 분할 결정 → 모든 채널이 같은 세트에서 분할. 세그먼트마다 인코더를 새로 열어 SPS/PPS/IDR로 시작 | §8 |
-| 온도·습도·가속도 수집 | `ISensor` 구현 3종, EDF 스케줄러 1스레드(`SensorSampler`), 비동기 기록(`SensorRecorder`). 영상과 같은 시계 사용 | `sensor/` |
+| 온도·습도·가속도 수집 | `ISensorSource` 구현 3종, EDF 스케줄러 1스레드(`SensorSampler`), 비동기 기록(`SensorRecorder`). 영상과 같은 시계 사용 | `sensor/` |
 | HTTP POST 상태 보고 | `StatusReporter` → `IHttpClient`(cpp-httplib). 주기 보고 + 즉시 보고 + 지수 백오프 | §9 |
 | MQTT 제어 명령 수신 | MQTT 3.1.1 클라이언트 직접 구현(코덱/전송 분리), `CommandDispatcher` + 명령별 핸들러 | §9 |
 | OpenAPI 서버 Docker 연동 | spec-first `openapi.yaml` → Python 서버 구현, Swagger UI, Prism 목 서버, compose | §9 |
@@ -80,8 +80,9 @@ flowchart LR
 
     subgraph Net["원격"]
         AG[StatusAggregator] --> RP[StatusReporter] -->|HTTP POST| SV[(status-server<br/>OpenAPI)]
-        BR[(MQTT broker)] -->|gmsl/id/cmd| MC[MqttClient] --> CH[MqttControlChannel] --> CD[CommandDispatcher] --> RC[RecordingController]
-        CH -->|gmsl/id/cmd/ack| BR
+        BR[(MQTT broker)] -->|gmsl/id/cmd<br/>video/control| MC[MqttClient] --> CH[MqttControlChannel] --> CD[CommandDispatcher] --> RC[RecordingController]
+        CH -->|cmd/ack<br/>video/status| BR
+        AG -. 5초마다 .-> CH
     end
     RC -. 제어 .-> T & D & R0
     M & SC -. 읽기 .-> AG
@@ -98,6 +99,7 @@ flowchart LR
 | x264 내부 | 가변 | 슬라이스 스레드 (`encoderThreads`) | — |
 | 센서 샘플러 / 레코더 | 1 / 1 | 폴링 / CSV 기록 | CV `wait_for` / 큐 pop |
 | 상태 보고 | 1 | 주기 HTTP POST | CV `wait_for` |
+| MQTT 상태 발행 | 1 | `video/status` 주기 발행 (`PeriodicTask`) | CV `wait_for` |
 | MQTT I/O | 1 | 수신·keep-alive·재접속 | `poll(200 ms)` |
 | main | 1 | 시작·종료·주기 로그 | `sleep_for(100 ms)` |
 
@@ -123,7 +125,7 @@ flowchart BT
 ```
 
 - 모듈마다 정적 라이브러리를 하나씩 둡니다(`src/CMakeLists.txt`의 `gmsl_module`). 의존은 위쪽(추상)으로만 향하고 순환이 없습니다.
-- **구체 타입을 아는 곳은 `app/Application.cpp` 하나뿐**입니다. 나머지 모듈은 인터페이스(`ICameraSource`, `IVideoEncoder`, `ISegmentWriter`, `ISensor`, `IHttpClient`, `IRecordingControl`, `IStatusProvider`, `ISyncedSetListener`)에만 의존합니다.
+- **구체 타입을 아는 곳은 `app/Application.cpp` 하나뿐**입니다. 나머지 모듈은 인터페이스(`IVideoSource`, `IVideoEncoder`, `ISegmentWriter`, `ISensorSource`, `IHttpClient`, `IRecordingControl`, `IStatusProvider`, `ISyncedSetListener`)에만 의존합니다.
 - `control`은 MQTT를 모릅니다. 명령이 HTTP나 CLI로 들어와도 같은 `CommandDispatcher`를 그대로 씁니다.
 - x264와 httplib 헤더는 각각 `X264Encoder.cpp`, `HttpClient.cpp`에만 포함됩니다(pimpl). 서드파티 교체가 그 파일 안에서 끝납니다.
 
@@ -155,7 +157,7 @@ classDiagram
     }
     ITriggerSource <|.. FsyncTriggerGenerator
 
-    class ICameraSource {
+    class IVideoSource {
         <<interface>>
         +start(IFrameSink&)
         +stop()
@@ -166,7 +168,7 @@ classDiagram
         -CameraSimConfig config_
         -run()
     }
-    ICameraSource <|.. SimulatedGmslCamera
+    IVideoSource <|.. SimulatedGmslCamera
     SimulatedGmslCamera --> ITriggerSource
     SimulatedGmslCamera --> FrameBufferPool
     SimulatedGmslCamera --> IClock
@@ -392,6 +394,13 @@ push(frame):
 
 ### 5.5 검증의 독립성
 
+상태 보고의 `sync_status`는 실행 전체 누적이 아니라 **최근 300세트(30 fps에서 10초)** 기준입니다. 누적 최댓값을 쓰면 시작 직후 한 번 튄 세트 때문에 그 실행이 끝날 때까지 "동기 안 됨"으로 남기 때문입니다. `max_offset_ms`는 이 창에서 완전한 세트의 최대 skew이고, `locked`는 다음 두 조건을 모두 만족할 때 참입니다.
+
+- 창의 절반 이상이 완전한 세트 (채널 하나가 끊기면 false)
+- 창 안의 완전한 세트가 모두 2 ms 이내
+
+누적 통계(`sync.maxSkewUs`, `outOfSpecSets` 등)는 그대로 `sync`에 남겨 두었습니다.
+
 수집기 내부 통계(`SyncMonitor`)와 별개로, `scripts/verify_sync.py`가 **출력 파일만으로** skew를 다시 계산하고, `sync_log.csv`와 각 채널 `.frames.csv`가 서로 맞는지 교차 확인합니다. 측정 코드에 버그가 있어도 검증까지 같이 속지 않게 하려는 것입니다.
 
 ## 6. 시퀀스 다이어그램
@@ -502,7 +511,7 @@ sequenceDiagram
     participant H as HttpLibClient
     participant SV as status-server
 
-    loop 매 interval (실패 시 interval × 2^n, 최대 60 s)
+    loop 매 interval 20~30 s (실패 시 interval × 2^n, 최대 30 s)
         RP->>AG: collectStatus()
         AG-->>RP: DeviceStatus JSON (fps·kbps는 직전 스냅샷과의 차분)
         RP->>H: POST /api/v1/devices/{id}/status
@@ -550,8 +559,30 @@ sequenceDiagram
 ## 9. 네트워크: HTTP·MQTT·OpenAPI
 
 ### 9.1 역할 분리
-- **HTTP POST(장치 → 서버)**: 주기적인 상태 보고. 상태는 멱등이고 마지막 값이 중요한 데이터입니다.
+- **HTTP POST(장치 → 서버)**: 주기적인 상태 보고. 상태는 멱등이고 마지막 값이 중요한 데이터입니다. 과제 요구대로 간격은 20~30초(기본 20초)이고, 이 범위 밖의 설정은 시작할 때 거부합니다. 실패 뒤 백오프도 30초를 넘지 않습니다. 테스트처럼 빨리 보고해야 할 때만 `status.allowShortInterval`을 켜서 30초 미만을 허용합니다. 보고에는 이번 실행에서 저장한 파일 목록(`storage.files`, 최근 `채널 수 × 8`개)도 들어 있습니다. 전체 목록은 `segments.csv`에 있으므로 보고가 실행 시간에 비례해 커지지 않도록 개수를 제한했습니다.
 - **MQTT(서버 → 장치)**: 제어. 장치는 바깥으로 연결만 맺으므로 NAT나 방화벽 뒤에서도 동작하고, 장치에 서버 포트를 열 필요가 없습니다. `online` 토픽(retained + Last Will)으로 연결 상태를 브로커가 대신 알려 줍니다.
+- **MQTT 공용 토픽(과제 명세)**: 과제가 이름을 정한 `video/control`(구독)과 `video/status`(발행)도 둡니다. `video/control`은 `start`/`stop` 같은 단어 하나나 명령 JSON을 받고, ack는 `video/control/ack`로 보냅니다. `video/status`에는 HTTP 보고와 같은 문서를 5초마다(`mqtt.statusIntervalSec`) retained로 발행하므로, 새로 구독한 쪽도 바로 마지막 상태를 받습니다. 이 토픽들은 장치 ID가 없으므로 장치가 여러 대면 설정으로 토픽을 나눠야 합니다. 장치별 토픽(`gmsl/<id>/cmd`)은 `POST /control`이 계속 사용합니다.
+- **REST API(사용자 → 서버)**: `GET /status`는 최신 상태를, `POST /control`은 명령을 받습니다. 서버는 명령을 MQTT로 장치에 전달하고 **장치의 응답(ack)을 기다렸다가** HTTP 응답으로 돌려줍니다. "보냈다"가 아니라 "장치가 실행했다/거부했다/응답이 없다"를 호출자가 바로 알 수 있도록 하기 위해서입니다(200 / 422 / 504).
+
+```mermaid
+sequenceDiagram
+    participant U as 사용자
+    participant SV as status-server
+    participant B as Mosquitto
+    participant C as collector
+
+    U->>SV: POST /control {"command":"stop"}
+    SV->>B: CONNECT, SUBSCRIBE gmsl/{id}/cmd/ack
+    SV->>B: PUBLISH gmsl/{id}/cmd (QoS 1) {"id":"api-…","command":"stop_recording"}
+    B->>C: PUBLISH (QoS 1)
+    C->>C: CommandDispatcher → RecordingController.stopRecording()
+    C->>B: PUBLISH gmsl/{id}/cmd/ack {"id":"api-…","ok":true}
+    B->>SV: ack (id가 일치할 때까지 대기, 최대 5 s)
+    SV->>B: DISCONNECT
+    SV-->>U: 200 {"deviceId","command","ack"}
+```
+
+명령마다 연결을 새로 맺습니다. 서버가 상태를 갖지 않으므로 브로커가 재시작해도 복구할 세션이 없고, 제어 명령은 드물어 연결 비용은 문제가 되지 않습니다. 구독을 발행보다 먼저 해서 ack를 놓치지 않고, 다른 요청의 ack가 섞여 와도 요청 ID로 골라냅니다. 서버의 MQTT 코드(`server/mqtt_control.py`)도 상태 서버와 같은 이유로 표준 라이브러리만 씁니다.
 
 ### 9.2 OpenAPI: spec-first
 `server/openapi.yaml`이 계약입니다. 이 하나의 명세로
@@ -575,7 +606,7 @@ sequenceDiagram
 | 원칙 | 적용 사례 |
 |---|---|
 | **S** 단일 책임 | `FrameSynchronizer`(그룹핑 규칙) / `SyncStage`(스레드·큐) / `SyncMonitor`(통계) / `SyncCsvLogger`(기록)을 분리. `MqttCodec`(바이트) / `mqtt::Client`(연결 수명) / `MqttControlChannel`(토픽↔명령). `ChannelRecorder`(순서·수명) / `IVideoEncoder`(압축) / `ISegmentWriter`(영속화). |
-| **O** 개방-폐쇄 | 새 명령 = `ICommandHandler` 하나를 등록하면 끝(switch 수정 없음). 새 동기화 소비자 = `ISyncedSetListener` 구현 후 `addListener`. 새 센서 = `ISensor` 구현 후 `addSensor`. |
+| **O** 개방-폐쇄 | 새 명령 = `ICommandHandler` 하나를 등록하면 끝(switch 수정 없음). 새 동기화 소비자 = `ISyncedSetListener` 구현 후 `addListener`. 새 센서 = `ISensorSource` 구현 후 `addSensor`. |
 | **L** 리스코프 치환 | 테스트에서 `FakeEncoder`, `FakeWriter`, `FakeHttp`, `ManualClock`을 실제 구현 자리에 그대로 넣습니다. 인터페이스 계약(예: `flush()` 후 `isOpen() == false`)을 실제 구현 테스트로 함께 확인합니다. |
 | **I** 인터페이스 분리 | 명령 핸들러는 `Application` 전체가 아니라 `IRecordingControl`(녹화 제어 8개 메서드)에만 의존합니다. `IStatusProvider`는 메서드 하나. `IFrameSink`는 `onFrame` 하나. |
 | **D** 의존성 역전 | 상위 정책(동기화·녹화·보고)이 `IClock`, `IVideoEncoder`, `ISegmentWriter`, `IHttpClient` 같은 추상에 의존합니다. 구체 타입을 고르는 곳은 조립 루트(`Application::build`) 하나입니다. 실제 V4L2 카메라나 하드웨어 인코더(NVENC)로 바꿀 때 이 함수만 수정합니다. |
@@ -619,7 +650,7 @@ SOLID를 목표로 삼지는 않았습니다. 인터페이스는 **테스트 대
 | 트리거 history 8 | V4L2 버퍼 큐 깊이(`VIDIOC_REQBUFS`) | — |
 | `SteadyClock` | 그대로 (V4L2와 같은 CLOCK_MONOTONIC) | 없음 |
 | `X264Encoder` | Jetson이면 NVENC (`IVideoEncoder` 구현) | 새 클래스 |
-| `Simulated*Sensor` | I2C/SPI 드라이버 (`ISensor` 구현) | 새 클래스 |
+| `Simulated*Sensor` | I2C/SPI 드라이버 (`ISensorSource` 구현) | 새 클래스 |
 
 실제 하드웨어에서 skew를 키우는 요인과 확인할 점:
 - 롤링 셔터 센서는 행마다 노출 시각이 다르므로 "노출 시작"의 정의를 센서·드라이버와 맞춰야 합니다.
@@ -642,11 +673,11 @@ SOLID를 목표로 삼지는 않았습니다. 인터페이스는 **테스트 대
 
 | 기능 | 추가한 지점 | 바뀐 기존 코드 |
 |---|---|---|
-| 카메라 재연결 | `ICameraSource::reconnect()`, `ChannelSupervisor` | 조립 루트, 상태 보고 |
+| 카메라 재연결 | `IVideoSource::reconnect()`, `ChannelSupervisor` | 조립 루트, 상태 보고 |
 | MP4 | `ISegmentWriter` 구현 추가 | 공통부를 `SegmentFileWriter`로 추출 |
 | 디스크 관리 | `SegmentManifest` 이벤트 구독 | 없음 |
 | TLS | `IByteStream` 구현 추가 | `mqtt::Client`가 소켓 대신 스트림 사용 |
-| V4L2 | `ICameraSource` 구현 추가 | 조립 루트 |
+| V4L2 | `IVideoSource` 구현 추가 | 조립 루트 |
 
 ### 15.1 카메라 재연결
 

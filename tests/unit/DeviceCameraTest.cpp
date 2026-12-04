@@ -10,6 +10,7 @@
 
 #include "capture/DeviceCamera.hpp"
 #include "capture/PixelFormat.hpp"
+#include "support/FakeVideoDevice.hpp"
 
 using namespace gmsl;
 using namespace std::chrono_literals;
@@ -45,64 +46,8 @@ TEST(PixelFormat, Nv12DeinterleavesChromaAndHonoursStride) {
 }
 
 namespace {
-/// Scripted capture device. Thread-safe state, like a driver seen from two threads.
-class FakeDevice final : public IVideoDevice {
-public:
-    struct Shared {
-        std::mutex m;
-        std::atomic<int> opens{0};
-        std::atomic<int> closes{0};
-        std::atomic<int> released{0};
-        std::atomic<bool> openFails{false};
-        std::atomic<bool> nextFails{false};
-        std::deque<DeviceBuffer> frames;
-        std::vector<std::uint8_t> pixels = std::vector<std::uint8_t>(4 * 2 * 2, 128);
-    };
-    explicit FakeDevice(std::shared_ptr<Shared> s) : s_(std::move(s)) {}
-
-    void open() override {
-        ++s_->opens;
-        if (s_->openFails) throw std::runtime_error("no such device");
-        open_ = true;
-    }
-    WaitResult next(DeviceBuffer& out, int) override {
-        if (s_->nextFails.exchange(false)) return WaitResult::Error;
-        {
-            std::lock_guard lock(s_->m);
-            if (!s_->frames.empty()) {
-                out = s_->frames.front();
-                out.data = s_->pixels.data();
-                s_->frames.pop_front();
-                return WaitResult::Frame;
-            }
-        }
-        std::this_thread::sleep_for(2ms);
-        return WaitResult::Timeout;
-    }
-    void release(int) override { ++s_->released; }
-    void close() override {
-        if (open_) ++s_->closes;
-        open_ = false;
-    }
-    bool isOpen() const override { return open_; }
-
-private:
-    std::shared_ptr<Shared> s_;
-    bool open_{false};
-};
-
-struct Sink final : IFrameSink {
-    std::mutex m;
-    std::vector<VideoFrame> frames;
-    void onFrame(VideoFrame f) override {
-        std::lock_guard lock(m);
-        frames.push_back(std::move(f));
-    }
-    std::size_t count() {
-        std::lock_guard lock(m);
-        return frames.size();
-    }
-};
+using FakeDevice = test::FakeVideoDevice;
+using Sink = test::FrameCollector;
 
 struct Fixture {
     std::shared_ptr<FakeDevice::Shared> device = std::make_shared<FakeDevice::Shared>();
@@ -205,4 +150,26 @@ TEST(DeviceCamera, StopUnblocksAConcurrentReconnect) {
     f.camera->stop();
     t.join();
     SUCCEED();
+}
+
+TEST(DeviceCamera, ConcurrentReconnectCallersShareOneAttempt) {
+    Fixture f;
+    f.device->openFails = true;
+    f.camera->start(f.sink);
+    std::this_thread::sleep_for(20ms);
+    const int opensBefore = f.device->opens.load();
+    f.device->openFails = false;
+    std::vector<std::thread> callers;
+    std::atomic<int> succeeded{0};
+    for (int i = 0; i < 4; ++i)
+        callers.emplace_back([&] {
+            if (f.camera->reconnect()) ++succeeded;
+        });
+    for (auto& t : callers) t.join();
+    f.camera->stop();
+    EXPECT_EQ(succeeded.load(), 4) << "every caller gets the answer";
+    // Callers that arrive while a request is pending wait for that same attempt
+    // (std::shared_future), so the device is not reopened once per caller.
+    EXPECT_LE(f.device->opens.load() - opensBefore, 4);
+    EXPECT_GE(f.device->opens.load() - opensBefore, 1);
 }

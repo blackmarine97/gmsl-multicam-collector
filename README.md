@@ -5,6 +5,7 @@ A C++17 application that collects 4 GMSL camera channels (2 MP, 20–30 fps) tog
 - **Synchronized capture**: each channel captures asynchronously on its own thread, and capture timestamps across all channels stay within **2 ms**. Measured maximum over 30 s at 30 fps × 4 channels: **783 µs**.
 - **H.264 encoding**: libx264. Files are split at a fixed interval, and every channel splits on the same frame set.
 - **Sensors**: temperature 1 Hz, humidity 1 Hz, 3-axis acceleration 100 Hz, on the same monotonic clock as the video.
+- **Inputs**: simulated GMSL cameras (default), recorded video files, USB webcams and network streams (RTSP/UDP/HTTP) through ffmpeg, V4L2 devices; sensors simulated or replayed from CSV logs. Sample inputs are in `samples/input/`.
 - **Remote integration**: status reports via HTTP POST every 20–30 s to an OpenAPI server, which serves `GET /status` and forwards `POST /control` to the collector over MQTT. The whole system runs with Docker Compose.
 - **Self-recovery**: a channel that stops delivering is detected and reconnected with backoff while the others keep recording. MQTT and HTTP reconnect too.
 
@@ -24,7 +25,8 @@ Beyond the assignment: MP4 output, disk retention, Prometheus metrics and a Graf
 ### Requirements
 - Linux (tested on Ubuntu 22.04) or WSL2. Real GMSL targets (e.g. Jetson) run Linux, so the code uses POSIX sockets.
 - g++ 9 or newer (C++17), CMake 3.20 or newer, make
-- Optional: `libx264-dev`, `nasm`, `nlohmann-json3-dev`, `libgtest-dev`
+- Optional: `libx264-dev`, `nasm`, `nlohmann-json3-dev`, `libgtest-dev`, `libcurl4-openssl-dev`
+- At run time, `ffmpeg` on `PATH` for the file, webcam and network inputs (not needed for the default simulated cameras)
 
 If a library is not installed, CMake downloads and builds a pinned version itself, so no root access is required.
 
@@ -34,9 +36,10 @@ If a library is not installed, CMake downloads and builds a pinned version itsel
 | nlohmann/json | `find_package` | Downloads v3.11.3 |
 | cpp-httplib | `find_package` | Downloads v0.18.1 |
 | GoogleTest | `find_package` | Downloads v1.15.2 |
+| libcurl | `find_package` (7.68+) | Status reports use the built-in cpp-httplib client instead |
 
 ```bash
-sudo apt install build-essential cmake pkg-config libx264-dev nasm nlohmann-json3-dev libgtest-dev   # optional
+sudo apt install build-essential cmake pkg-config libx264-dev nasm nlohmann-json3-dev libgtest-dev libcurl4-openssl-dev ffmpeg   # optional
 ```
 
 ```bash
@@ -67,6 +70,39 @@ cmake --build build -j
 | `--print-config` | Print the effective configuration and exit |
 
 Every config file key is optional; missing keys use the defaults, and command-line options override the config file.
+
+### Recorded inputs: video files and sensor CSVs
+
+```bash
+./build/src/gmsl_collector --config config/file_input.json
+```
+
+[config/file_input.json](config/file_input.json) records the four clips in `samples/input/` (`ch0.mp4`…`ch3.mp4`) and replays the three sensor logs there. ffmpeg decodes the clips, so any format it reads works. Each FSYNC pulse takes the next frame of every file and stamps it with the pulse time, so the recording passes `verify_sync.py` just like the simulated cameras. Clips loop by default (`video.loop`), and sensor rows are replayed at their recorded speed (`sensors.loop`).
+
+```json
+{ "video": { "backend": "file", "inputs": ["a.mp4", "b.mkv", "c.mp4", "d.h264"], "loop": true },
+  "sensors": { "source": "csv", "temperatureCsv": "temp.csv", "humidityCsv": "hum.csv",
+               "accelerationCsv": "imu.csv" } }
+```
+
+CSV format: a `time_s,value` header (temperature, humidity) or `time_s,x,y,z` (acceleration), then one row per sample. Only time differences matter. A bad file stops the collector at startup with the file and line number.
+
+### Live inputs: webcams and network streams
+
+```json
+{ "video": { "backend": "webcam", "channels": 1, "inputs": ["/dev/video0"] } }
+```
+
+```json
+{ "video": { "backend": "network", "channels": 2,
+             "inputs": ["rtsp://192.168.0.10/stream1", "udp://0.0.0.0:5000"] } }
+```
+
+Live sources run on their own clocks. Frames are stamped on arrival and matched in software only, so several live channels do not meet the 2 ms bound of a shared FSYNC. A source that drops out is reconnected by the channel supervisor, as with V4L2. To try the network input without a camera, stream a test pattern locally:
+
+```bash
+ffmpeg -re -f lavfi -i testsrc=size=1280x720:rate=30 -c:v mpeg2video -f mpegts udp://127.0.0.1:5000
+```
 
 ### Output layout
 ```
@@ -230,8 +266,8 @@ scripts/run_tests.sh --sanitize
 
 | Suite | Count | Covers |
 |---|---|---|
-| C++ unit (`-L unit`) | 126 | Queue, buffer pool, histogram, sync algorithm (incl. an arrival-order-independence property test), sync window and `locked`, channel supervisor, MP4 muxer, retention, saved-file list, pixel formats, device camera (fake device), Prometheus format, segment scheduler, MQTT codec (byte-exact against the spec), command parsing & dispatch, controller input validation, sensors, x264 (SPS/PPS/IDR), channel recorder, status reporter (backoff), config & CLI (incl. the 20–30 s report interval) |
-| C++ integration (`-L integration`) | 26 | Full pipeline (skew, splitting and bitstream verified from files), channel recovery after a link failure, metrics endpoint, missing V4L2 devices, FSYNC vs free-run, margin under 2× jitter, HTTP reporting (in-process server; capture unaffected when the server is down), MQTT (fake broker over real TCP: command & ack, reconnect & resubscribe, keep-alive, remote control of a running pipeline, `video/status` and `video/control`) |
+| C++ unit (`-L unit`) | 155 | Queue, buffer pool, histogram, sync algorithm (incl. an arrival-order-independence property test), sync window and `locked`, channel supervisor, MP4 muxer, retention, saved-file list, pixel formats, device camera (fake device), file/webcam/network sources (fake device, manual trigger), asynchronous segment writer (ordering, error hand-off, close waits), CSV sensor replay, Prometheus format, segment scheduler, MQTT codec (byte-exact against the spec), command parsing & dispatch, controller input validation, sensors, x264 (SPS/PPS/IDR), channel recorder, status reporter (backoff), config & CLI (incl. the 20–30 s report interval) |
+| C++ integration (`-L integration`) | 33 | Full pipeline (skew, splitting and bitstream verified from files), channel recovery after a link failure, metrics endpoint, missing V4L2 devices, FSYNC vs free-run, margin under 2× jitter, HTTP reporting (in-process server; capture unaffected when the server is down), MQTT (fake broker over real TCP: command & ack, reconnect & resubscribe, keep-alive, remote control of a running pipeline, `video/status` and `video/control`), libcurl client, real ffmpeg (decoding, sample files through the whole pipeline with zero partial sets, a live UDP stream; skipped without ffmpeg) |
 | Python | 25 | Status server contract tests (`server/test_status_server.py`): reports, `GET /status`, `POST /control` against an in-process MQTT broker that answers like the collector (ack matching, rejection, device offline, broker down), MQTT encoding |
 | Python smoke | 39 checks | Whole system with real processes (`scripts/smoke_test.py`): starts the status server and collector as separate processes and checks exit codes, output files, `verify_sync.py`, `inspect_h264.py`, reports received by the server, `run_summary.json`, rejection of invalid config, graceful shutdown on SIGINT, MP4 output, the storage limit, and restarts keeping earlier recordings |
 | Real broker | 28 checks, 37 with TLS | `scripts/test_real_broker.sh` against real Mosquitto: commands, events, `video/status` and `video/control`, broker restart, Last Will, and `GET /status` / `POST /control` from the status server through the broker to a running collector; a TLS build adds MQTT over TLS and HTTPS, including rejected certificates and tokens |
@@ -242,7 +278,7 @@ The smoke test can also be run on its own (defaults: 4ch, 1920×1080, 30 fps, 8 
 python3 scripts/smoke_test.py --bin build/src/gmsl_collector
 ```
 
-All 152 C++ tests pass in Release (with and without TLS), **AddressSanitizer + UBSan** and **ThreadSanitizer** builds, with zero sanitizer reports. The GCC 11 TSan false positive on `condition_variable::wait_for` and its workaround are described in [DEVLOG §6](docs/DEVLOG.md#6-threadsanitizer가-경고-450개를-냈다-도구-버그-확인과-우회).
+All 188 C++ tests pass in Release (with and without TLS), **AddressSanitizer + UBSan** and **ThreadSanitizer** builds, with zero sanitizer reports. The GCC 11 TSan false positive on `condition_variable::wait_for` and its workaround are described in [DEVLOG §6](docs/DEVLOG.md#6-threadsanitizer가-경고-450개를-냈다-도구-버그-확인과-우회).
 
 All tests run with `ctest` alone — no external broker or server. The MQTT integration tests use an in-process broker (`tests/support/FakeMqttBroker`) that speaks real MQTT 3.1.1 over TCP.
 
@@ -250,6 +286,7 @@ All tests run with `ctest` alone — no external broker or server. The MQTT inte
 
 | Path | Contents |
 |---|---|
+| `input/` | **Inputs** for `config/file_input.json`: four 10 s 640×360 clips (`ch0.mp4`…`ch3.mp4`, each with a moving bar that advances one step per frame) and sensor logs (`temperature.csv`, `humidity.csv` 1 Hz × 120 s; `acceleration.csv` 100 Hz × 20 s with two bumps). Rebuilt by `scripts/make_sample_inputs.py` |
 | `fsync_run/` | Raw output of the measurement above: `sync_log.csv` (901 sets), `segments.csv`, first ch0 segment (`.h264` + `.frames.csv`), sensor CSVs, `run_summary.json`, verification results |
 | `freerun_run/` | Control experiment output (verification FAILS) |
 | `recovery_run/` | 1080p run where ch1 loses its link for 2 s: events, summary, verification |
@@ -261,18 +298,20 @@ All tests run with `ctest` alone — no external broker or server. The MQTT inte
 ```
 src/
   core/      clock abstraction, BoundedQueue, FrameBufferPool, histogram, logger
-  capture/   FSYNC trigger, simulated GMSL camera, test pattern
+  capture/   FSYNC trigger, simulated GMSL camera, test pattern, V4L2 device camera,
+             ffmpeg-decoded file / webcam / network sources
   sync/      FrameSynchronizer (pure algorithm), SyncStage (thread), monitor, CSV logger
   codec/     IVideoEncoder, X264Encoder
-  storage/   segment scheduler, H.264 file writer, channel recorder, dispatcher, manifest
-  sensor/    sensor interface & simulators, sampler, recorder
+  storage/   segment scheduler, H.264/MP4 writers, asynchronous (storage-thread) writer, channel recorder,
+             dispatcher, manifest, retention, run directory
+  sensor/    sensor interface, simulators, CSV replay, sampler, recorder
   control/   command parsing, dispatcher, recording command handlers (transport-agnostic)
-  net/       TCP socket, MQTT codec & client, MQTT control channel, HTTP client, status reporter
+  net/       TCP socket, MQTT codec & client, MQTT control channel, HTTP clients (libcurl, cpp-httplib), status reporter
   app/       config, CLI, RecordingController, StatusAggregator, Application (composition root), main
-tests/       unit/, integration/, support/ (fake broker, NAL parser)
+tests/       unit/, integration/, support/ (fake broker, fake video device, NAL parser)
 server/      openapi.yaml, status_server.py, Dockerfile, contract tests
 scripts/     verify_sync.py, inspect_h264.py, smoke_test.py, test_real_broker.sh, preview_mosaic.py,
-             align_sensors.py, run_demo.sh, run_tests.sh, send_command.sh
+             align_sensors.py, make_sample_inputs.py, run_demo.sh, run_tests.sh, send_command.sh
 docker/      Mosquitto, Prometheus and Grafana configuration
 ```
 
@@ -282,6 +321,7 @@ docker/      Mosquitto, Prometheus and Grafana configuration
 - **MP4 and crashes**: the MP4 index is written when a segment closes, so a crash leaves the current segment unplayable. Raw `.h264` (the default) stays decodable up to the cut.
 - **MQTT publishes at QoS 0, subscribes at QoS 1**: command acks are matched by request ID, so if an ack is lost the controller re-sends the request. Rationale in DESIGN.md §9.3.
 - **Docker**: the main stack was run by hand on Docker Desktop with WSL 2 (status reports, MQTT commands, link failure and recovery; a 41-segment recording passed verification with a maximum skew of 982 us). The Prometheus and Grafana containers start, but the dashboard itself has not been checked. The CI job has not been checked.
+- **Webcam not tested with a real webcam**: the webcam source is ffmpeg's V4L2 input plus the same code as the network source, which is tested against a live local stream. Only a missing device was tried for real.
 - **No real camera tested**: the V4L2 backend was written without hardware. Everything above the ioctl layer is tested with a fake device, and a missing device is tested for real; expect driver-specific adjustments.
 
 ## 8. Additional features
@@ -323,7 +363,7 @@ mkdir -p output-docker && HOST_UID=$(id -u) HOST_GID=$(id -g) docker compose --p
 Grafana runs at http://localhost:3000 with the dashboard "GMSL Collector"; Prometheus at http://localhost:9090.
 
 ### TLS and authentication
-TLS needs OpenSSL 3 and a separate build option. Without it, TLS settings are rejected at startup.
+HTTPS status reports work in any build that found libcurl. MQTT over TLS (and HTTPS without libcurl) needs OpenSSL 3 and a separate build option; without it, those settings are rejected at startup.
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGMSL_ENABLE_TLS=ON

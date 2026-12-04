@@ -141,3 +141,29 @@ TEST(AppConfig, RejectsBadValuesFromConfigFiles) {
     EXPECT_TRUE(rejected(R"({"sensors":{"accelerometerHz":100000}})"));
     EXPECT_FALSE(rejected(R"({"video":{"channels":3},"mqtt":{"keepAliveSec":0}})"));
 }
+
+TEST(AppConfig, FfmpegInputsAndCsvSensorsAreChecked) {
+    const auto parse = [](const char* text) { return AppConfig::fromJson(nlohmann::json::parse(text)); };
+    auto c = parse(R"({"video":{"backend":"file","channels":2,"inputs":["a.mp4","b.mp4"],"loop":false},
+                       "sensors":{"source":"csv","accelerationCsv":"imu.csv"}})");
+    EXPECT_NO_THROW(c.validate());
+    EXPECT_FALSE(c.video.loop);
+    EXPECT_EQ(c.sensors.accelerationCsv, "imu.csv");
+    // Round trip keeps the new keys.
+    EXPECT_EQ(AppConfig::fromJson(c.toJson()).video.inputs, c.video.inputs);
+
+    auto expectInvalid = [](auto mutate, const char* why) {
+        AppConfig c;
+        c.video.backend = "network";
+        c.video.inputs = {"udp://a:1", "udp://a:2", "udp://a:3", "udp://a:4"};
+        mutate(c);
+        EXPECT_THROW(c.validate(), std::invalid_argument) << why;
+    };
+    expectInvalid([](AppConfig& c) { c.video.inputs.pop_back(); }, "one input per channel");
+    expectInvalid([](AppConfig& c) { c.video.inputs[1].clear(); }, "no empty input");
+    expectInvalid([](AppConfig& c) { c.video.ffmpegPath.clear(); }, "ffmpeg path");
+    expectInvalid([](AppConfig& c) { c.video.backend = "gstreamer"; }, "unknown backend");
+    expectInvalid([](AppConfig& c) { c.sensors.source = "csv"; }, "csv without any file");
+    expectInvalid([](AppConfig& c) { c.sensors.source = "i2c"; }, "unknown sensor source");
+    EXPECT_THROW(parse(R"({"video":{"input":["a"]}})"), std::invalid_argument) << "misspelled key";
+}

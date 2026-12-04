@@ -187,7 +187,13 @@ else
     BAD="$(https_run hbad wrong "$WORK/ca.crt")"
     check "wrong token survives rejection" "$BAD" "exit=0"
     check "wrong token is reported" "$BAD" "HTTP 401"
-    check "untrusted certificate is refused" "$(https_run huntrusted s3cret "$WORK/other.crt")" "verification failed"
+    # cpp-httplib says "...verification failed", libcurl "SSL certificate problem: ...".
+    UNTRUSTED="$(https_run huntrusted s3cret "$WORK/other.crt")"
+    if [[ $UNTRUSTED == *"verification failed"* || $UNTRUSTED == *"certificate problem"* ]]; then
+        check "untrusted certificate is refused" "$UNTRUSTED" ""
+    else
+        check "untrusted certificate is refused" "$UNTRUSTED" "verification failed"
+    fi
 fi
 
 [[ $FAILED == 0 ]] && echo "RESULT: PASS" || echo "RESULT: FAIL"

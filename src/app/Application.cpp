@@ -8,13 +8,18 @@
 
 #include "app/SimulatedFaultControl.hpp"
 #include "capture/DeviceCamera.hpp"
+#include "capture/FileVideoSource.hpp"
+#include "capture/LiveVideoSources.hpp"
 #include "capture/SimulatedGmslCamera.hpp"
 #include "capture/V4l2Device.hpp"
 #include "codec/X264Encoder.hpp"
 #include "control/RecordingCommands.hpp"
 #include "core/Logger.hpp"
 #include "core/TimeFormat.hpp"
+#include "net/CurlHttpClient.hpp"
+#include "sensor/CsvSensorSource.hpp"
 #include "sensor/SimulatedSensors.hpp"
+#include "storage/AsyncSegmentWriter.hpp"
 #include "storage/H264SegmentFileWriter.hpp"
 #include "storage/Mp4SegmentFileWriter.hpp"
 
@@ -78,6 +83,29 @@ void Application::build() {
             cameras_.push_back(std::make_unique<DeviceCamera>(DeviceCameraConfig{ch, v.width, v.height, format},
                                                               std::make_unique<V4l2Device>(device), clock_, pool_));
         }
+    } else if (v.backend == "file") {
+        // Files are paced by the same FSYNC trigger as the simulated cameras, so
+        // all channels take a frame on the same pulse.
+        if (v.syncMode == SyncMode::Fsync) trigger_ = std::make_unique<FsyncTriggerGenerator>(clock_, v.fps);
+        for (int ch = 0; ch < v.channels; ++ch) {
+            FileVideoSourceConfig c;
+            c.channel = ch;
+            c.path = v.inputs[static_cast<std::size_t>(ch)];
+            c.width = v.width;
+            c.height = v.height;
+            c.fps = v.fps;
+            c.loop = v.loop;
+            c.ffmpegPath = v.ffmpegPath;
+            cameras_.push_back(std::make_unique<FileVideoSource>(c, clock_, trigger_.get(), pool_));
+        }
+    } else if (v.backend == "webcam" || v.backend == "network") {
+        for (int ch = 0; ch < v.channels; ++ch) {
+            const LiveSourceConfig c{ch, v.inputs[static_cast<std::size_t>(ch)], v.width, v.height, v.ffmpegPath};
+            if (v.backend == "webcam")
+                cameras_.push_back(std::make_unique<WebcamVideoSource>(c, clock_, pool_));
+            else
+                cameras_.push_back(std::make_unique<NetworkStreamVideoSource>(c, clock_, pool_));
+        }
     } else {
         if (v.syncMode == SyncMode::Fsync) trigger_ = std::make_unique<FsyncTriggerGenerator>(clock_, v.fps);
         std::mt19937_64 rng(sim.seed);
@@ -122,8 +150,10 @@ void Application::build() {
     }
     std::vector<ChannelRecorder*> recorderPtrs;
     auto makeWriter = [&]() -> std::unique_ptr<ISegmentWriter> {
-        if (v.container == "mp4") return std::make_unique<Mp4SegmentFileWriter>(out, manifest_);
-        return std::make_unique<H264SegmentFileWriter>(out, manifest_);
+        // File I/O runs on a storage thread per channel, apart from encoding.
+        if (v.container == "mp4")
+            return std::make_unique<AsyncSegmentWriter>(std::make_unique<Mp4SegmentFileWriter>(out, manifest_));
+        return std::make_unique<AsyncSegmentWriter>(std::make_unique<H264SegmentFileWriter>(out, manifest_));
     };
     for (int ch = 0; ch < v.channels; ++ch) {
         recorders_.push_back(
@@ -144,12 +174,25 @@ void Application::build() {
     sensorCache_ = std::make_unique<SensorSnapshotCache>();
     if (config_.sensors.enabled) {
         sensorSampler_ = std::make_unique<SensorSampler>(clock_);
-        sensorSampler_->addSensor(
-            std::make_unique<SimulatedTemperatureSensor>("temp0", config_.sensors.temperatureHz, sim.seed + 101));
-        sensorSampler_->addSensor(
-            std::make_unique<SimulatedHumiditySensor>("humidity0", config_.sensors.humidityHz, sim.seed + 102));
-        sensorSampler_->addSensor(
-            std::make_unique<SimulatedAccelerometer>("imu0", config_.sensors.accelerometerHz, sim.seed + 103));
+        const auto& sc = config_.sensors;
+        if (sc.source == "csv") {
+            // Recorded data; a type without a file is left out.
+            if (!sc.temperatureCsv.empty())
+                sensorSampler_->addSensor(std::make_unique<CsvSensorSource>("temp0", SensorKind::Temperature,
+                                                                            sc.temperatureCsv, sc.temperatureHz, sc.loop));
+            if (!sc.humidityCsv.empty())
+                sensorSampler_->addSensor(std::make_unique<CsvSensorSource>("humidity0", SensorKind::Humidity,
+                                                                            sc.humidityCsv, sc.humidityHz, sc.loop));
+            if (!sc.accelerationCsv.empty())
+                sensorSampler_->addSensor(std::make_unique<CsvSensorSource>(
+                    "imu0", SensorKind::Acceleration, sc.accelerationCsv, sc.accelerometerHz, sc.loop));
+        } else {
+            sensorSampler_->addSensor(
+                std::make_unique<SimulatedTemperatureSensor>("temp0", sc.temperatureHz, sim.seed + 101));
+            sensorSampler_->addSensor(std::make_unique<SimulatedHumiditySensor>("humidity0", sc.humidityHz, sim.seed + 102));
+            sensorSampler_->addSensor(
+                std::make_unique<SimulatedAccelerometer>("imu0", sc.accelerometerHz, sim.seed + 103));
+        }
         sensorRecorder_ = std::make_unique<SensorRecorder>(out, scheduler_->duration(), 4096);
         sensorSampler_->addSink(*sensorRecorder_);
         sensorSampler_->addSink(*sensorCache_);
@@ -229,8 +272,13 @@ void Application::build() {
     aggregator_ = std::make_unique<StatusAggregator>(src);
 
     if (config_.status.enabled) {
-        httpClient_ = std::make_unique<HttpLibClient>(config_.status.baseUrl, std::chrono::milliseconds(config_.status.timeoutMs),
-                                                      HttpClientOptions{config_.status.authToken, config_.status.caFile});
+        const std::chrono::milliseconds timeout(config_.status.timeoutMs);
+        const HttpClientOptions options{config_.status.authToken, config_.status.caFile};
+        // libcurl when the build has it; cpp-httplib otherwise.
+        if (CurlHttpClient::available())
+            httpClient_ = std::make_unique<CurlHttpClient>(config_.status.baseUrl, timeout, options);
+        else
+            httpClient_ = std::make_unique<HttpLibClient>(config_.status.baseUrl, timeout, options);
         reporter_ = std::make_unique<StatusReporter>(
             *aggregator_, *httpClient_, "/api/v1/devices/" + config_.deviceId + "/status",
             std::chrono::milliseconds(static_cast<long long>(config_.status.intervalSec * 1000)),

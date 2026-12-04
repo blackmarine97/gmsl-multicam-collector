@@ -18,6 +18,7 @@
 13. [실제 하드웨어로 옮길 때](#13-실제-하드웨어로-옮길-때)
 14. [한계와 개선 방향](#14-한계와-개선-방향)
 15. [과제 범위를 넘어 추가한 기능](#15-과제-범위를-넘어-추가한-기능)
+16. [입력 소스, 저장 스레드, libcurl](#16-입력-소스-저장-스레드-libcurl)
 
 ---
 
@@ -30,7 +31,9 @@
 | libx264 H.264 인코딩 | `IVideoEncoder` ← `X264Encoder`(pimpl). 채널당 인코더 스레드 1개 | §8 |
 | 정해진 간격마다 파일 분할 | `SegmentScheduler`가 세트 단위로 분할 결정 → 모든 채널이 같은 세트에서 분할. 세그먼트마다 인코더를 새로 열어 SPS/PPS/IDR로 시작 | §8 |
 | 온도·습도·가속도 수집 | `ISensorSource` 구현 3종, EDF 스케줄러 1스레드(`SensorSampler`), 비동기 기록(`SensorRecorder`). 영상과 같은 시계 사용 | `sensor/` |
-| HTTP POST 상태 보고 | `StatusReporter` → `IHttpClient`(cpp-httplib). 주기 보고 + 즉시 보고 + 지수 백오프 | §9 |
+| 영상 입력 (`IVideoSource`) | 시뮬레이터, V4L2, 녹화 파일(`FileVideoSource`), 웹캠(`WebcamVideoSource`), 네트워크 스트림(`NetworkStreamVideoSource`). 파일·웹캠·네트워크는 ffmpeg 자식 프로세스로 디코딩 | §16 |
+| 센서 입력 (`ISensorSource`) | 시뮬레이터, CSV 재생(`CsvSensorSource`) | §16 |
+| HTTP POST 상태 보고 | `StatusReporter` → `IHttpClient`(libcurl, 없으면 cpp-httplib). 주기 보고 + 즉시 보고 + 지수 백오프 | §9, §16 |
 | MQTT 제어 명령 수신 | MQTT 3.1.1 클라이언트 직접 구현(코덱/전송 분리), `CommandDispatcher` + 명령별 핸들러 | §9 |
 | OpenAPI 서버 Docker 연동 | spec-first `openapi.yaml` → Python 서버 구현, Swagger UI, Prism 목 서버, compose | §9 |
 | C++17, SOLID, Producer–Consumer | §7, §10 | |
@@ -95,13 +98,16 @@ flowchart LR
 | FSYNC 트리거 | 1 | 주기 펄스 생성 | `sleepUntil(다음 펄스)` |
 | 카메라 | 4 | 펄스 대기 → 프레임 생성 → 전송 지연 → push | 트리거 CV, `sleepUntil(도착)` |
 | 동기화 | 1 | 프레임 그룹핑·판정, 리스너 호출 | `popFor(2 ms)` |
-| 채널 레코더 | 4 | x264 인코딩, 파일 기록 | 큐 pop |
+| 채널 레코더 | 4 | x264 인코딩 | 큐 pop |
+| 저장 | 4 | 세그먼트 파일 기록(`AsyncSegmentWriter`) | 큐 pop |
 | x264 내부 | 가변 | 슬라이스 스레드 (`encoderThreads`) | — |
 | 센서 샘플러 / 레코더 | 1 / 1 | 폴링 / CSV 기록 | CV `wait_for` / 큐 pop |
 | 상태 보고 | 1 | 주기 HTTP POST | CV `wait_for` |
 | MQTT 상태 발행 | 1 | `video/status` 주기 발행 (`PeriodicTask`) | CV `wait_for` |
 | MQTT I/O | 1 | 수신·keep-alive·재접속 | `poll(200 ms)` |
 | main | 1 | 시작·종료·주기 로그 | `sleep_for(100 ms)` |
+
+파일·웹캠·네트워크 입력을 쓰면 카메라 스레드 대신 채널마다 입력 스레드 1개와 ffmpeg 자식 프로세스 1개가 생깁니다(§16.1).
 
 모든 스레드는 소유 객체의 `start()`/`stop()`이 관리하고, 소멸자도 `stop()`을 부릅니다(RAII). 그래서 예외가 나서 스택이 풀려도 스레드가 남지 않습니다.
 
@@ -532,6 +538,7 @@ sequenceDiagram
 |---|---|---|---|
 | 캡처 → 동기화 | 카메라 N → SyncStage 1 (MPSC) | **DropOldest** (64) | 센서는 멈출 수 없습니다. 하류가 밀리면 가장 오래된 프레임을 버리는 게 실시간 시스템에서 맞는 선택입니다. 버린 수는 `inputDropped`로 셉니다. |
 | 디스패처 → 레코더 | 동기화 1 → 채널 레코더 1 (SPSC×N) | **Block** (30) | 동기화 이후에는 손실이 없어야 합니다. 여기서 프레임을 버리면 채널마다 세그먼트 내용이 달라집니다. 과부하는 위쪽 캡처 큐의 드롭으로 나타납니다. |
+| 인코더 → 저장 | 채널 레코더 1 → 저장 스레드 1 (SPSC×N) | **Block** (64) | 인코딩된 패킷도 잃으면 안 됩니다. 디스크가 계속 느리면 채널이 느려지고, 그 압력이 위로 전달되어 캡처 큐의 드롭으로 나타납니다. |
 | 센서 샘플 | 샘플러 → 레코더 | DropOldest (4096) | 디스크가 느려도 샘플러 타이밍이 흔들리지 않게 합니다. |
 
 - 블로킹 큐가 차면 동기화 스레드가 멈추고, 그 압력이 캡처 큐까지 전달되어 거기서 오래된 프레임이 버려집니다(`inputDropped`).
@@ -748,3 +755,49 @@ flowchart LR
 
 - `scripts/preview_mosaic.py`: 한 세그먼트의 전 채널을 격자 영상으로 합칩니다. 테스트 패턴의 흰 상자가 프레임 번호에 따라 움직이므로 동기화를 눈으로 확인할 수 있습니다(`samples/mosaic_frame.png`).
 - `scripts/align_sensors.py`: 세트마다 가장 가까운 센서 샘플을 붙입니다. 영상과 센서가 같은 시계를 쓰므로 오프셋 추정이 필요 없습니다.
+
+## 16. 입력 소스, 저장 스레드, libcurl
+
+과제 명세와 다시 대조하며 채운 부분입니다. 모두 기존 인터페이스(`IVideoSource`, `IVideoDevice`, `ISensorSource`, `ISegmentWriter`, `IHttpClient`) 뒤에 들어가므로 파이프라인 코드는 바뀌지 않았습니다.
+
+### 16.1 파일·웹캠·네트워크 영상 (`video.backend`)
+
+```mermaid
+flowchart LR
+    T[FSYNC 트리거] --> FS[FileVideoSource]
+    FS --> FD{{IVideoDevice}}
+    W[WebcamVideoSource] --> DC[DeviceCamera]
+    N[NetworkStreamVideoSource] --> DC
+    DC --> FD
+    FD --> FF[FfmpegVideoDevice<br/>ffmpeg 자식 프로세스]
+    FD --> FK[FakeVideoDevice<br/>단위 테스트]
+```
+
+- **디코딩은 ffmpeg 프로세스로**: `FfmpegVideoDevice`가 ffmpeg를 `posix_spawnp`로 띄우고, 지정 해상도의 NV12 raw 프레임을 파이프로 읽습니다. libav*를 링크하지 않으므로 빌드 의존성이 늘지 않고, 디코더가 죽어도 수집기는 장치 오류로 보고 재연결합니다. 파이프가 차면 ffmpeg가 기다리므로 디코딩 속도가 자연히 소비 속도에 맞춰집니다.
+- **파일은 FSYNC로 맞춤**: `FileVideoSource`는 펄스마다 다음 프레임을 하나 꺼내고 캡처 시각을 펄스 시각으로 찍습니다. 같은 트리거를 쓰는 채널은 같은 시각을 받으므로, 파일 입력도 `verify_sync.py`를 그대로 통과합니다. 파일의 원래 fps와 관계없이 설정한 fps로 재생되고, 트리거가 없으면 스스로 fps에 맞춰 돕니다.
+- **시작할 때 첫 프레임까지 디코딩**: ffmpeg 시작(파일 탐색, 디코더 열기)에는 수십~수백 ms가 걸립니다. 처음에는 입력 스레드에서 장치를 열었기 때문에 빨리 준비된 채널만 첫 펄스를 받아 처음 몇 세트가 불완전했습니다. 지금은 `start()`에서 장치를 열고 첫 프레임까지 받아 둡니다. `Application`은 모든 카메라의 `start()`가 끝난 뒤 트리거를 시작하므로 첫 펄스부터 모든 채널이 준비되어 있습니다(12초 녹화 기준 불완전 세트 3 → 0). 디코딩할 수 없는 파일도 여기서 바로 실패하므로 `reconnect()`가 정확히 false를 돌려줍니다.
+- **웹캠·네트워크는 자기 시계로 동작**: 트리거로 맞출 수 없으므로 `DeviceCamera`를 그대로 쓰고(스레드, 변환, 재연결), 프레임이 도착한 시각을 캡처 시각으로 씁니다. 여러 실시간 입력은 소프트웨어 그룹핑만 되며 2 ms 보장 대상이 아닙니다. RTSP는 패킷 손실을 피하려고 TCP로 받습니다.
+- **카메라 없이 시험**: 파일은 `samples/input/`의 샘플로, 네트워크 입력은 테스트가 띄운 로컬 ffmpeg UDP 송신으로 시험합니다. 웹캠은 장치가 없는 경우만 시험했습니다.
+
+### 16.2 `std::promise` / `std::future`
+
+| 위치 | 용도 |
+|---|---|
+| `DeviceCamera::reconnect()`, `FileVideoSource::reconnect()` | 감시 스레드가 재연결을 요청하면 장치를 소유한 입력 스레드가 다음 루프에서 장치를 다시 열고 `promise<bool>`로 결과를 돌려줍니다. 동시에 들어온 요청은 `shared_future`로 같은 시도의 결과를 함께 받습니다. 스레드가 끝나면 남은 요청에 false를 돌려주므로 `stop()`과 경쟁해도 멈추지 않습니다. 예전의 플래그 + 조건 변수 두 개를 대신합니다. |
+| `AsyncSegmentWriter::close()` | 저장 스레드가 세그먼트를 닫은 뒤 `promise<void>`를 채웁니다. 인코더 스레드는 그때까지 기다리므로, `close()`가 돌아오면 파일이 디스크에 있고 `segments.csv`에 올라 있습니다. |
+
+### 16.3 저장 전용 스레드 (`AsyncSegmentWriter`)
+
+`ChannelRecorder`가 쓰는 `ISegmentWriter`를 감싸는 데코레이터입니다. 인코더 스레드는 패킷을 큐에 넣고 바로 돌아가고, 저장 스레드가 실제 파일 쓰기를 합니다. 그래서 fsync, 쓰기 캐시 포화, 네트워크 저장소 지연이 인코딩 타이밍을 흔들지 않습니다.
+
+- 저장 중 오류는 저장 스레드가 첫 오류만 보관하고 그 세그먼트의 나머지 쓰기를 건너뜁니다. 다음 `write()`나 `close()`가 인코더 스레드에서 그 예외를 다시 던지므로, `ChannelRecorder`의 기존 오류 처리(세그먼트를 닫고 새 파일 시작)가 그대로 동작합니다.
+- 오류가 나도 세그먼트는 닫으므로 그 전까지 쓴 내용은 남습니다.
+- 큐는 Block 정책입니다(§7).
+
+### 16.4 libcurl HTTP 클라이언트
+
+`CurlHttpClient`는 easy 핸들 하나를 재사용해서 보고 사이에 연결을 유지합니다. 멀티스레드 프로세스이므로 `CURLOPT_NOSIGNAL`을 켜고, 허용 프로토콜을 http/https로 제한합니다. HTTPS는 libcurl 자체 TLS를 쓰므로 `-DGMSL_ENABLE_TLS` 없이도 동작합니다. CMake가 libcurl을 찾으면 `GMSL_HAS_CURL`로 빌드되어 상태 보고에 쓰이고, 없으면 기존 cpp-httplib 클라이언트를 씁니다. CI의 TLS 작업은 libcurl 없이 빌드해 cpp-httplib의 HTTPS 경로도 계속 시험합니다.
+
+### 16.5 CSV 센서 (`sensors.source: "csv"`)
+
+`CsvSensorSource`는 `time_s,value` 또는 `time_s,x,y,z` 형식의 파일을 녹화된 속도대로 재생합니다. 첫 `read()`를 첫 행에 맞추고, 이후에는 시각이 지난 마지막 행을 돌려주므로 폴링 주기와 관계없이 원래 속도로 재생됩니다. 반복 재생 시 주기는 마지막 행 + 행 간격의 중앙값입니다. 파일 전체를 생성자에서 검사하므로 잘못된 파일은 녹화 도중이 아니라 시작할 때 파일 이름과 줄 번호와 함께 실패합니다.

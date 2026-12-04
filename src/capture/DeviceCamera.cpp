@@ -23,6 +23,7 @@ DeviceCamera::~DeviceCamera() { stop(); }
 
 void DeviceCamera::start(IFrameSink& sink) {
     if (running_.exchange(true)) return;
+    exited_ = false;
     sink_ = &sink;
     thread_ = std::thread(&DeviceCamera::run, this);
 }
@@ -36,12 +37,18 @@ void DeviceCamera::stop() {
 CameraStats DeviceCamera::stats() const { return {delivered_.load(), lost_.load(), 0, lastDelivery_.load()}; }
 
 bool DeviceCamera::reconnect() {
-    std::unique_lock lock(reconnectMutex_);
-    reconnectRequested_ = true;
-    reconnectDone_ = false;
+    std::shared_future<bool> answer;
+    {
+        std::lock_guard lock(reconnectMutex_);
+        if (!running_.load() || exited_) return false;
+        if (!reconnectRequest_) {
+            reconnectRequest_.emplace();
+            reconnectAnswer_ = reconnectRequest_->get_future().share();
+        }
+        answer = reconnectAnswer_;
+    }
     reconnectCv_.notify_all();
-    reconnectCv_.wait(lock, [&] { return reconnectDone_ || !running_.load(); });
-    return reconnectDone_ && reconnectResult_;
+    return answer.get();
 }
 
 void DeviceCamera::openDevice() {
@@ -58,28 +65,24 @@ void DeviceCamera::run() {
     }
 
     while (running_.load()) {
+        std::optional<std::promise<bool>> request;
         {
             std::unique_lock lock(reconnectMutex_);
-            if (reconnectRequested_) {
-                reconnectRequested_ = false;
-                bool ok = false;
-                lock.unlock();
-                try {
-                    openDevice();
-                    ok = true;
-                } catch (const std::exception& e) {
-                    LOG_DEBUG("camera", "ch" << config_.channel << " reconnect failed: " << e.what());
-                }
-                lock.lock();
-                reconnectResult_ = ok;
-                reconnectDone_ = true;
-                reconnectCv_.notify_all();
-            }
-            if (!device_->isOpen()) {
-                reconnectCv_.wait_for(lock, kIdleWhenClosed, [&] { return reconnectRequested_ || !running_.load(); });
-                continue;
-            }
+            if (!reconnectRequest_ && !device_->isOpen())
+                reconnectCv_.wait_for(lock, kIdleWhenClosed, [&] { return reconnectRequest_ || !running_.load(); });
+            request.swap(reconnectRequest_);
         }
+        if (request) {
+            bool ok = false;
+            try {
+                openDevice();
+                ok = true;
+            } catch (const std::exception& e) {
+                LOG_DEBUG("camera", "ch" << config_.channel << " reconnect failed: " << e.what());
+            }
+            request->set_value(ok);
+        }
+        if (!device_->isOpen()) continue;
 
         DeviceBuffer buffer;
         switch (device_->next(buffer, kWaitTimeoutMs)) {
@@ -97,9 +100,11 @@ void DeviceCamera::run() {
     device_->close();
     // Unblock a reconnect() that raced with stop().
     std::lock_guard lock(reconnectMutex_);
-    reconnectDone_ = true;
-    reconnectResult_ = false;
-    reconnectCv_.notify_all();
+    exited_ = true;
+    if (reconnectRequest_) {
+        reconnectRequest_->set_value(false);
+        reconnectRequest_.reset();
+    }
 }
 
 void DeviceCamera::deliver(const DeviceBuffer& buffer) {

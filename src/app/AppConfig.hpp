@@ -30,7 +30,12 @@ struct VideoConfig {
     std::size_t captureQueue{64};
     std::size_t encoderQueue{30};
     std::string container{"h264"};  // h264 | mp4
-    std::string backend{"simulated"};  // simulated | v4l2
+    // simulated | v4l2 | file | webcam | network
+    std::string backend{"simulated"};
+    // file / webcam / network: one input per channel (file path, /dev/videoN, or URL), decoded by ffmpeg.
+    std::vector<std::string> inputs;
+    bool loop{true};  // file: start again at the end
+    std::string ffmpegPath{"ffmpeg"};
     std::vector<std::string> v4l2Devices;  // one per channel, when backend is v4l2
     std::string v4l2PixelFormat{"uyvy"};   // uyvy | yuyv | nv12
 };
@@ -56,6 +61,12 @@ struct SensorConfig {
     double temperatureHz{1.0};
     double humidityHz{1.0};
     double accelerometerHz{100.0};
+    std::string source{"simulated"};  // simulated | csv
+    // csv: recorded data per sensor type (see CsvSensorSource); a type without a file is left out.
+    std::string temperatureCsv;
+    std::string humidityCsv;
+    std::string accelerationCsv;
+    bool loop{true};
 };
 
 struct StatusConfig {

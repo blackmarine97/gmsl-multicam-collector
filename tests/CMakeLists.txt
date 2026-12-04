@@ -21,6 +21,9 @@ add_executable(gmsl_unit_tests
     unit/RecentSegmentsTest.cpp
     unit/PrometheusFormatTest.cpp
     unit/DeviceCameraTest.cpp
+    unit/VideoSourcesTest.cpp
+    unit/AsyncSegmentWriterTest.cpp
+    unit/CsvSensorSourceTest.cpp
     unit/SegmentSchedulerTest.cpp
     unit/MqttCodecTest.cpp
     unit/ControlCommandTest.cpp
@@ -38,7 +41,8 @@ add_executable(gmsl_integration_tests
     integration/ChannelRecoveryIntegrationTest.cpp
     integration/MetricsAndBackendIntegrationTest.cpp
     integration/HttpStatusIntegrationTest.cpp
-    integration/MqttControlIntegrationTest.cpp)
+    integration/MqttControlIntegrationTest.cpp
+    integration/FfmpegSourcesIntegrationTest.cpp)
 target_link_libraries(gmsl_integration_tests PRIVATE gmsl_test_support GTest::gtest_main)
 
 gtest_discover_tests(gmsl_unit_tests PROPERTIES LABELS unit DISCOVERY_TIMEOUT 30)

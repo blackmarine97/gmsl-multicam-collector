@@ -21,6 +21,15 @@ if(GMSL_ENABLE_TLS)
     find_package(OpenSSL 3.0 REQUIRED COMPONENTS SSL Crypto)
 endif()
 
+# --- libcurl (status reports over HTTP/HTTPS) -----------------------------------
+# Optional: without it the status client falls back to cpp-httplib.
+find_package(CURL 7.68 QUIET)
+if(CURL_FOUND)
+    message(STATUS "libcurl ${CURL_VERSION_STRING}: status reports use libcurl")
+else()
+    message(STATUS "libcurl not found (libcurl4-openssl-dev): status reports use cpp-httplib")
+endif()
+
 # --- cpp-httplib (HTTP status reporting client; test server) ----------------
 find_package(httplib 0.14 QUIET)
 if(NOT httplib_FOUND)

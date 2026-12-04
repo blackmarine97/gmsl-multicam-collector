@@ -8,6 +8,7 @@
 #include <httplib.h>
 
 #include "app/Application.hpp"
+#include "net/CurlHttpClient.hpp"
 #include "net/HttpClient.hpp"
 
 using namespace gmsl;
@@ -21,6 +22,7 @@ public:
         server_.Post(R"(/api/v1/devices/([^/]+)/status)", [this](const httplib::Request& req, httplib::Response& res) {
             std::lock_guard lock(mutex_);
             deviceIds_.push_back(req.matches[1]);
+            authorizations_.push_back(req.get_header_value("Authorization"));
             bodies_.push_back(nlohmann::json::parse(req.body));
             res.status = 201;
             res.set_content(R"({"accepted":true})", "application/json");
@@ -42,6 +44,10 @@ public:
         std::lock_guard lock(mutex_);
         return deviceIds_;
     }
+    std::vector<std::string> authorizations() {
+        std::lock_guard lock(mutex_);
+        return authorizations_;
+    }
 
 private:
     httplib::Server server_;
@@ -50,6 +56,7 @@ private:
     std::mutex mutex_;
     std::vector<nlohmann::json> bodies_;
     std::vector<std::string> deviceIds_;
+    std::vector<std::string> authorizations_;
 };
 
 AppConfig config(const std::string& name, const std::string& url) {
@@ -76,6 +83,33 @@ TEST(HttpStatusIntegration, HttpLibClientPostsJson) {
     EXPECT_EQ(r.status, 201);
     ASSERT_EQ(server.bodies().size(), 1u);
     EXPECT_EQ(server.bodies()[0]["deviceId"], "x");
+}
+
+TEST(HttpStatusIntegration, CurlClientPostsJsonAndReusesItsConnection) {
+    if (!CurlHttpClient::available()) GTEST_SKIP() << "built without libcurl";
+    StatusServer server;
+    CurlHttpClient client("http://127.0.0.1:" + std::to_string(server.port()) + "/", 1s, {"secret-token", ""});
+    for (int i = 0; i < 3; ++i) {
+        const auto r = client.postJson("/api/v1/devices/x/status", R"({"deviceId":"x","n":)" + std::to_string(i) + "}");
+        EXPECT_EQ(r.status, 201);
+        EXPECT_EQ(nlohmann::json::parse(r.body)["accepted"], true);
+    }
+    const auto bodies = server.bodies();
+    ASSERT_EQ(bodies.size(), 3u);
+    EXPECT_EQ(bodies[2]["n"], 2);
+    EXPECT_EQ(server.authorizations()[0], "Bearer secret-token");
+}
+
+TEST(HttpStatusIntegration, CurlClientReportsTransportErrors) {
+    if (!CurlHttpClient::available()) GTEST_SKIP() << "built without libcurl";
+    CurlHttpClient refused("http://127.0.0.1:9", 500ms);
+    const auto r = refused.postJson("/x", "{}");
+    EXPECT_EQ(r.status, 0) << "no HTTP response at all";
+    EXPECT_FALSE(r.error.empty());
+    EXPECT_FALSE(r.ok());
+
+    CurlHttpClient ftp("ftp://127.0.0.1:9", 500ms);
+    EXPECT_EQ(ftp.postJson("/x", "{}").status, 0) << "only http and https are allowed";
 }
 
 TEST(HttpStatusIntegration, ApplicationReportsStatusMatchingSchema) {

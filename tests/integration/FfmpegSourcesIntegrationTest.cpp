@@ -1,0 +1,191 @@
+// Real ffmpeg: decoding a file, replaying files through the whole pipeline, and
+// receiving a live network stream. Skipped when ffmpeg is not installed
+// (GMSL_FFMPEG names another binary).
+#include <gtest/gtest.h>
+
+#include <signal.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <thread>
+
+#include "app/Application.hpp"
+#include "capture/FfmpegVideoDevice.hpp"
+#include "capture/LiveVideoSources.hpp"
+#include "support/FakeVideoDevice.hpp"
+
+extern char** environ;
+
+using namespace gmsl;
+using namespace std::chrono_literals;
+namespace fs = std::filesystem;
+
+namespace {
+std::string ffmpeg() {
+    const char* env = std::getenv("GMSL_FFMPEG");
+    return env && *env ? env : "ffmpeg";
+}
+
+bool ffmpegAvailable() {
+    static const bool available = std::system((ffmpeg() + " -version > /dev/null 2>&1").c_str()) == 0;
+    return available;
+}
+
+#define REQUIRE_FFMPEG() \
+    if (!ffmpegAvailable()) GTEST_SKIP() << "ffmpeg not found (set GMSL_FFMPEG)"
+
+/// Runs ffmpeg with `args`, in the background or to completion.
+class FfmpegProcess {
+public:
+    explicit FfmpegProcess(std::vector<std::string> args) {
+        args.insert(args.begin(), {ffmpeg(), "-hide_banner", "-loglevel", "error", "-nostdin"});
+        std::vector<char*> argv;
+        for (auto& a : args) argv.push_back(a.data());
+        argv.push_back(nullptr);
+        if (posix_spawnp(&pid_, argv[0], nullptr, nullptr, argv.data(), environ) != 0) pid_ = -1;
+    }
+    ~FfmpegProcess() {
+        if (pid_ > 0) {
+            kill(pid_, SIGKILL);
+            waitpid(pid_, nullptr, 0);
+        }
+    }
+    /// Exit status, waiting for the end.
+    int wait() {
+        int status = -1;
+        if (pid_ > 0 && waitpid(pid_, &status, 0) == pid_) pid_ = -1;
+        return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    }
+
+private:
+    pid_t pid_{-1};
+};
+
+/// A short test clip, encoded with a codec every ffmpeg build has.
+fs::path makeClip(const fs::path& dir, const std::string& name, const char* pattern, double seconds) {
+    fs::create_directories(dir);
+    const auto file = dir / name;
+    FfmpegProcess p({"-y", "-f", "lavfi", "-i", std::string(pattern) + "=size=160x90:rate=30", "-t",
+                     std::to_string(seconds), "-c:v", "mpeg2video", "-q:v", "5", file.string()});
+    if (p.wait() != 0) throw std::runtime_error("cannot make test clip " + file.string());
+    return file;
+}
+}  // namespace
+
+TEST(FfmpegSources, DeviceDecodesScaledNv12FramesUntilTheInputEnds) {
+    REQUIRE_FFMPEG();
+    // 0.2 s at 30 fps = 6 frames, scaled from 64x36 to 32x18.
+    FfmpegVideoDevice device({ffmpeg(), {"-f", "lavfi", "-t", "0.2", "-i", "testsrc=size=64x36:rate=30"}, 32, 18});
+    device.open();
+    int frames = 0;
+    std::uint32_t lastSequence = 0;
+    for (int i = 0; i < 100; ++i) {
+        DeviceBuffer b;
+        const auto r = device.next(b, 200);
+        if (r == IVideoDevice::WaitResult::Error) break;
+        if (r != IVideoDevice::WaitResult::Frame) continue;
+        EXPECT_EQ(b.bytes, 32u * 18u * 3u / 2u);
+        EXPECT_EQ(b.stride, 32u);
+        if (frames > 0) EXPECT_EQ(b.sequence, lastSequence + 1);
+        lastSequence = b.sequence;
+        device.release(b.index);
+        ++frames;
+    }
+    EXPECT_EQ(frames, 6);
+    device.close();
+    EXPECT_FALSE(device.isOpen());
+}
+
+TEST(FfmpegSources, MissingFileEndsInAnErrorNotAHang) {
+    REQUIRE_FFMPEG();
+    FfmpegVideoDevice device({ffmpeg(), {"-i", "/nonexistent/clip.mp4"}, 32, 18});
+    device.open();  // the process starts; ffmpeg then exits
+    IVideoDevice::WaitResult r = IVideoDevice::WaitResult::Timeout;
+    for (int i = 0; i < 50 && r == IVideoDevice::WaitResult::Timeout; ++i) {
+        DeviceBuffer b;
+        r = device.next(b, 100);
+    }
+    EXPECT_EQ(r, IVideoDevice::WaitResult::Error);
+}
+
+TEST(FfmpegSources, MissingBinaryFailsToOpen) {
+    FfmpegVideoDevice device({"/nonexistent/ffmpeg", {"-i", "x"}, 32, 18});
+    EXPECT_THROW(device.open(), std::runtime_error);
+}
+
+TEST(FfmpegSources, RecordedFilesReplayInSyncThroughThePipeline) {
+    REQUIRE_FFMPEG();
+    const fs::path dir = fs::temp_directory_path() / "gmsl_file_backend_it";
+    fs::remove_all(dir);
+    // Different lengths: 0.5 s clips loop several times during the run.
+    const auto a = makeClip(dir / "in", "a.mpg", "testsrc", 0.5);
+    const auto b = makeClip(dir / "in", "b.mpg", "smptebars", 0.7);
+    std::ofstream(dir / "in" / "temp.csv") << "time_s,value\n0,20\n0.5,21\n1,22\n";
+
+    AppConfig c;
+    c.deviceId = "it-file";
+    c.outputDir = (dir / "out").string();
+    c.video.backend = "file";
+    c.video.channels = 2;
+    c.video.width = 160;
+    c.video.height = 90;
+    c.video.encoderThreads = 1;
+    c.video.inputs = {a.string(), b.string()};
+    c.video.ffmpegPath = ffmpeg();
+    c.sensors.source = "csv";
+    c.sensors.temperatureCsv = (dir / "in" / "temp.csv").string();
+    c.status.enabled = false;
+    c.mqtt.enabled = false;
+    c.validate();
+
+    fs::path run;
+    {
+        Application app(c);
+        run = app.runDirectory();
+        app.start();
+        std::this_thread::sleep_for(1500ms);
+        app.stop();
+        const auto r = app.syncReport();
+        EXPECT_GE(r.completeSets, 35u) << "30 fps from files, through the loop points";
+        EXPECT_EQ(r.partialSets, 0u) << "every channel is ready before the first FSYNC pulse";
+        EXPECT_EQ(r.outOfSpecSets, 0u);
+    }
+    EXPECT_GT(fs::file_size(run / "ch0" / "ch0_seg000000.h264"), 0u);
+    EXPECT_GT(fs::file_size(run / "ch1" / "ch1_seg000000.h264"), 0u);
+    std::ifstream temp(run / "sensors" / "temp0_seg000000.csv");
+    std::string header, first;
+    std::getline(temp, header);
+    std::getline(temp, first);
+    EXPECT_NE(first.find(",20"), std::string::npos) << "replayed from the CSV: " << first;
+    fs::remove_all(dir);
+}
+
+TEST(FfmpegSources, NetworkStreamIsReceivedFromALocalSender) {
+    REQUIRE_FFMPEG();
+    // UDP needs no listener on either side to start first: the receiver joins mid-stream.
+    const int port = 20000 + static_cast<int>(getpid() % 20000);
+    const std::string url = "udp://127.0.0.1:" + std::to_string(port);
+    FfmpegProcess sender({"-re", "-f", "lavfi", "-i", "testsrc=size=160x90:rate=30", "-t", "20", "-c:v", "mpeg2video",
+                          "-g", "10", "-f", "mpegts", url + "?pkt_size=1316"});
+
+    SteadyClock clock;
+    LiveSourceConfig lc;
+    lc.channel = 0;
+    lc.input = url;
+    lc.width = 160;
+    lc.height = 90;
+    lc.ffmpegPath = ffmpeg();
+    NetworkStreamVideoSource source(lc, clock, FrameBufferPool::create(VideoFrame::i420Size(160, 90), 4, 16));
+    test::FrameCollector sink;
+    source.start(sink);
+    const bool received = sink.waitFor(10, 10s);
+    source.stop();
+    ASSERT_TRUE(received) << "frames from " << url;
+    std::lock_guard lock(sink.m);
+    for (std::size_t k = 1; k < sink.frames.size(); ++k)
+        EXPECT_GT(sink.frames[k].captureTsNs, sink.frames[k - 1].captureTsNs) << "stamped on arrival";
+}

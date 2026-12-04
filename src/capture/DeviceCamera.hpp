@@ -2,6 +2,8 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <future>
+#include <optional>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -22,7 +24,8 @@ struct DeviceCameraConfig {
 
 /// A channel backed by a real capture device. One thread owns the device: it waits
 /// for buffers, converts them to I420 and pushes frames. reconnect() only asks that
-/// thread to reopen the device, so a device is never closed underneath a wait.
+/// thread to reopen the device (std::promise / std::future), so a device is never
+/// closed underneath a wait.
 ///
 /// A failing device is simply closed; ChannelSupervisor notices the missing frames
 /// and calls reconnect() with backoff. A device that is absent at startup goes the
@@ -55,11 +58,13 @@ private:
     std::atomic<bool> running_{false};
     std::thread thread_;
 
+    // reconnect() leaves a promise here; the capture thread reopens the device and
+    // fulfils it. A condition variable only wakes the thread while it idles.
     std::mutex reconnectMutex_;
     std::condition_variable reconnectCv_;
-    bool reconnectRequested_{false};
-    bool reconnectDone_{false};
-    bool reconnectResult_{false};
+    std::optional<std::promise<bool>> reconnectRequest_;
+    std::shared_future<bool> reconnectAnswer_;  // shared: concurrent callers wait for one attempt
+    bool exited_{false};
 
     std::atomic<std::uint64_t> delivered_{0};
     std::atomic<std::uint64_t> lost_{0};

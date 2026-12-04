@@ -10,6 +10,7 @@
 
 #include "capture/PixelFormat.hpp"
 #include "core/Logger.hpp"
+#include "net/CurlHttpClient.hpp"
 #include "net/TlsStream.hpp"
 
 namespace gmsl {
@@ -82,11 +83,12 @@ AppConfig AppConfig::fromJson(const nlohmann::json& j) {
     rejectUnknownKeys(section(j, "video"), "video.",
                       {"channels", "width", "height", "fps", "minFps", "maxFps", "syncMode", "segmentSeconds", "bitrateKbps",
                        "preset", "tune", "profile", "keyintSeconds", "encoderThreads", "captureQueue", "encoderQueue",
-                       "container", "backend", "v4l2Devices", "v4l2PixelFormat"});
+                       "container", "backend", "v4l2Devices", "v4l2PixelFormat", "inputs", "loop", "ffmpegPath"});
     rejectUnknownKeys(section(j, "simulation"), "simulation.",
                       {"jitterStdUs", "maxSensorOffsetUs", "latencyMinMs", "latencyMaxMs", "dropProbability", "freeRunPpm", "seed"});
     rejectUnknownKeys(section(j, "sync"), "sync.", {"maxSkewMs", "matchWindowMs", "maxWaitMs"});
-    rejectUnknownKeys(section(j, "sensors"), "sensors.", {"enabled", "temperatureHz", "humidityHz", "accelerometerHz"});
+    rejectUnknownKeys(section(j, "sensors"), "sensors.", {"enabled", "temperatureHz", "humidityHz", "accelerometerHz", "source",
+                                                          "temperatureCsv", "humidityCsv", "accelerationCsv", "loop"});
     rejectUnknownKeys(section(j, "status"), "status.", {"enabled", "baseUrl", "intervalSec", "allowShortInterval", "timeoutMs",
                                                     "authToken", "caFile"});
     rejectUnknownKeys(section(j, "mqtt"), "mqtt.", {"enabled", "host", "port", "keepAliveSec", "username", "password", "tls",
@@ -119,6 +121,9 @@ AppConfig AppConfig::fromJson(const nlohmann::json& j) {
     read(v, "backend", c.video.backend);
     read(v, "v4l2Devices", c.video.v4l2Devices);
     read(v, "v4l2PixelFormat", c.video.v4l2PixelFormat);
+    read(v, "inputs", c.video.inputs);
+    read(v, "loop", c.video.loop);
+    read(v, "ffmpegPath", c.video.ffmpegPath);
 
     const auto& s = section(j, "simulation");
     read(s, "jitterStdUs", c.simulation.jitterStdUs);
@@ -139,6 +144,11 @@ AppConfig AppConfig::fromJson(const nlohmann::json& j) {
     read(n, "temperatureHz", c.sensors.temperatureHz);
     read(n, "humidityHz", c.sensors.humidityHz);
     read(n, "accelerometerHz", c.sensors.accelerometerHz);
+    read(n, "source", c.sensors.source);
+    read(n, "temperatureCsv", c.sensors.temperatureCsv);
+    read(n, "humidityCsv", c.sensors.humidityCsv);
+    read(n, "accelerationCsv", c.sensors.accelerationCsv);
+    read(n, "loop", c.sensors.loop);
 
     const auto& st = section(j, "status");
     read(st, "enabled", c.status.enabled);
@@ -203,7 +213,8 @@ nlohmann::json AppConfig::toJson() const {
           {"tune", video.tune}, {"profile", video.profile}, {"keyintSeconds", video.keyintSeconds},
           {"encoderThreads", video.encoderThreads}, {"captureQueue", video.captureQueue},
           {"encoderQueue", video.encoderQueue}, {"container", video.container}, {"backend", video.backend},
-          {"v4l2Devices", video.v4l2Devices}, {"v4l2PixelFormat", video.v4l2PixelFormat}}},
+          {"v4l2Devices", video.v4l2Devices}, {"v4l2PixelFormat", video.v4l2PixelFormat}, {"inputs", video.inputs},
+          {"loop", video.loop}, {"ffmpegPath", video.ffmpegPath}}},
         {"metrics", {{"enabled", metrics.enabled}, {"bindAddress", metrics.bindAddress}, {"port", metrics.port}}},
         {"storage", {{"maxTotalMB", storage.maxTotalMB}, {"minFreeMB", storage.minFreeMB}}},
         {"simulation",
@@ -214,7 +225,9 @@ nlohmann::json AppConfig::toJson() const {
         {"sync", {{"maxSkewMs", sync.maxSkewMs}, {"matchWindowMs", sync.matchWindowMs}, {"maxWaitMs", sync.maxWaitMs}}},
         {"sensors",
          {{"enabled", sensors.enabled}, {"temperatureHz", sensors.temperatureHz}, {"humidityHz", sensors.humidityHz},
-          {"accelerometerHz", sensors.accelerometerHz}}},
+          {"accelerometerHz", sensors.accelerometerHz}, {"source", sensors.source},
+          {"temperatureCsv", sensors.temperatureCsv}, {"humidityCsv", sensors.humidityCsv},
+          {"accelerationCsv", sensors.accelerationCsv}, {"loop", sensors.loop}}},
         {"status",
          {{"enabled", status.enabled}, {"baseUrl", status.baseUrl}, {"intervalSec", status.intervalSec},
           {"allowShortInterval", status.allowShortInterval}, {"timeoutMs", status.timeoutMs}, {"authToken", status.authToken.empty() ? "" : "***"}, {"caFile", status.caFile}}},
@@ -251,14 +264,28 @@ void AppConfig::validate() const {
     require(video.captureQueue >= 4 && video.captureQueue <= 4096, "video.captureQueue must be within [4, 4096]");
     require(video.encoderQueue >= 2 && video.encoderQueue <= 1024, "video.encoderQueue must be within [2, 1024]");
     require(video.container == "h264" || video.container == "mp4", "video.container must be 'h264' or 'mp4'");
-    require(video.backend == "simulated" || video.backend == "v4l2", "video.backend must be 'simulated' or 'v4l2'");
+    const bool ffmpegBackend = video.backend == "file" || video.backend == "webcam" || video.backend == "network";
+    require(video.backend == "simulated" || video.backend == "v4l2" || ffmpegBackend,
+            "video.backend must be simulated, v4l2, file, webcam or network");
+    if (ffmpegBackend) {
+        require(video.inputs.size() == static_cast<std::size_t>(video.channels),
+                "video.inputs needs one input per channel");
+        require(std::none_of(video.inputs.begin(), video.inputs.end(), [](const std::string& s) { return s.empty(); }),
+                "video.inputs must not be empty");
+        require(!video.ffmpegPath.empty(), "video.ffmpegPath must not be empty");
+    }
+    require(sensors.source == "simulated" || sensors.source == "csv", "sensors.source must be 'simulated' or 'csv'");
+    if (sensors.enabled && sensors.source == "csv")
+        require(!(sensors.temperatureCsv.empty() && sensors.humidityCsv.empty() && sensors.accelerationCsv.empty()),
+                "sensors.source 'csv' needs at least one of temperatureCsv, humidityCsv, accelerationCsv");
     if (video.backend == "v4l2") {
         require(video.v4l2Devices.size() == static_cast<std::size_t>(video.channels),
                 "video.v4l2Devices needs one device per channel");
         parsePixelFormat(video.v4l2PixelFormat);
     }
     const bool https = status.baseUrl.rfind("https://", 0) == 0;
-    require(!(https && status.enabled) || net::tlsAvailable(), "https needs a build with -DGMSL_ENABLE_TLS=ON");
+    require(!(https && status.enabled) || net::tlsAvailable() || CurlHttpClient::available(),
+            "https needs a build with libcurl or -DGMSL_ENABLE_TLS=ON");
     require(!mqtt.tls.enabled || net::tlsAvailable(), "mqtt.tls needs a build with -DGMSL_ENABLE_TLS=ON");
     require(mqtt.tls.certFile.empty() == mqtt.tls.keyFile.empty(), "mqtt.tls.certFile and keyFile go together");
     require(std::none_of(status.authToken.begin(), status.authToken.end(), [](unsigned char c) { return std::iscntrl(c); }),

@@ -1,0 +1,37 @@
+{
+  // Records the sample clips and sensor logs in samples/input/ instead of simulated
+  // cameras (needs ffmpeg on PATH). Paths are relative to the working directory:
+  //   ./build/gmsl_collector --config config/file_input.json
+  // Status server and MQTT are off so it runs on its own; turn them on as in default.json.
+  "deviceId": "gmsl-file-01",
+  "outputDir": "output",
+  "durationSec": 30,
+
+  "video": {
+    "backend": "file",
+    "channels": 4,
+    "width": 640,
+    "height": 360,
+    "fps": 30,
+    // FSYNC still drives the channels: each pulse takes the next decoded frame of every file.
+    "syncMode": "fsync",
+    "segmentSeconds": 10,
+    "bitrateKbps": 1500,
+    "inputs": ["samples/input/ch0.mp4", "samples/input/ch1.mp4",
+               "samples/input/ch2.mp4", "samples/input/ch3.mp4"],
+    "loop": true,
+    "ffmpegPath": "ffmpeg"
+  },
+
+  "sensors": {
+    "enabled": true,
+    "source": "csv",
+    "temperatureCsv": "samples/input/temperature.csv",
+    "humidityCsv": "samples/input/humidity.csv",
+    "accelerationCsv": "samples/input/acceleration.csv",
+    "loop": true
+  },
+
+  "status": { "enabled": false },
+  "mqtt": { "enabled": false }
+}

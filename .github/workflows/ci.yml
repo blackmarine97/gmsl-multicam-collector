@@ -6,7 +6,7 @@ on:
   pull_request:
 
 env:
-  APT_BUILD: build-essential cmake pkg-config nasm libx264-dev nlohmann-json3-dev libgtest-dev
+  APT_BUILD: build-essential cmake pkg-config nasm libx264-dev nlohmann-json3-dev libgtest-dev libcurl4-openssl-dev
 
 jobs:
   build-and-test:
@@ -30,6 +30,10 @@ jobs:
         run: python3 scripts/smoke_test.py --bin build/src/gmsl_collector
       - name: Real MQTT broker
         run: bash scripts/test_real_broker.sh build/src/gmsl_collector
+      - name: Record the sample files (file backend, CSV sensors)
+        run: |
+          build/src/gmsl_collector --config config/file_input.json --output fileinput --duration 6 --log-level warn
+          python3 scripts/verify_sync.py fileinput
       - name: Decode every segment with a real decoder
         run: |
           build/src/gmsl_collector --output decode --resolution 640x360 --segment 1 --duration 4 --no-mqtt --no-status --log-level warn
@@ -41,9 +45,11 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install dependencies
         run: sudo apt-get update && sudo apt-get install -y $APT_BUILD libssl-dev mosquitto mosquitto-clients
+      # Without libcurl, so HTTPS goes through cpp-httplib's OpenSSL path (the
+      # build-and-test job covers libcurl's).
       - name: Build with TLS
         run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGMSL_ENABLE_TLS=ON
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGMSL_ENABLE_TLS=ON -DCMAKE_DISABLE_FIND_PACKAGE_CURL=ON
           cmake --build build -j"$(nproc)"
       - name: Tests
         run: ctest --test-dir build --output-on-failure -j2 --timeout 120
@@ -59,7 +65,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y $APT_BUILD
+        run: sudo apt-get update && sudo apt-get install -y $APT_BUILD ffmpeg
       - name: Configure
         run: |
           if [ "${{ matrix.kind }}" = asan ]; then OPT=-DGMSL_ENABLE_SANITIZERS=ON; else OPT=-DGMSL_ENABLE_TSAN=ON; fi

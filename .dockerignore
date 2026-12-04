@@ -1,7 +1,8 @@
 build*
 output*
 status-data
-samples
+samples/*
+!samples/input
 docs
 .git
 **/__pycache__

@@ -7,6 +7,7 @@
 #include <httplib.h>
 
 #include "app/Application.hpp"
+#include "net/CurlHttpClient.hpp"
 
 using namespace gmsl;
 using namespace std::chrono_literals;
@@ -135,7 +136,10 @@ TEST(TlsConfig, RejectedWhenTheBuildHasNoTls) {
     cfg.mqtt.tls.enabled = false;
     cfg.status.enabled = true;
     cfg.status.baseUrl = "https://example.invalid";
-    EXPECT_THROW(cfg.validate(), std::invalid_argument);
+    if (CurlHttpClient::available())
+        EXPECT_NO_THROW(cfg.validate()) << "libcurl brings its own TLS for status reports";
+    else
+        EXPECT_THROW(cfg.validate(), std::invalid_argument);
 #else
     GTEST_SKIP() << "this build has TLS; scripts/test_real_broker.sh covers it";
 #endif

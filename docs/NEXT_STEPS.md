@@ -3,13 +3,13 @@
 다른 PC에서 작업을 이어 가기 위한 메모입니다. 제출 전에 지우거나 정리합니다.
 
 - 제출 기한: **2026-12-31** (연장됨)
-- 마지막 상태: `main` = `87d9acf`, CI 전부 통과
+- 마지막 상태: 명세 12개 항목 모두 구현, 로컬 테스트(Release·ASan·TSan·스모크·Python·실제 브로커) 전부 통과
 
 ## 1. 과제 명세 대조 결과
 
 과제 PDF(StradVision 시스템 개발자 역량 평가)를 항목별로 코드와 대조해 12개의 차이를 찾았습니다.
 
-### 완료 (1~6)
+### 완료 (12개 모두)
 
 | # | 명세 | 구현 위치 |
 |---|---|---|
@@ -19,32 +19,32 @@
 | 4 | MQTT `video/status` 발행, `video/control` 구독 | `src/net/MqttControlChannel.*`, `src/core/PeriodicTask.*` |
 | 5 | 상태 JSON `channel_status`, `sync_status{max_offset_ms, locked}`, `sensor_status` | `src/app/StatusAggregator.cpp`, `src/sync/SyncMonitor.*` |
 | 6 | 인터페이스 이름 `IVideoSource`, `ISensorSource` | `src/capture/IVideoSource.hpp`, `src/sensor/ISensorSource.hpp` |
+| 7 | `FileVideoSource`, `WebcamVideoSource`, `NetworkStreamVideoSource` | `src/capture/FileVideoSource.*`, `LiveVideoSources.*`, `FfmpegVideoDevice.*` (ffmpeg 자식 프로세스) |
+| 8 | `CsvSensorSource` | `src/sensor/CsvSensorSource.*` |
+| 9 | `std::future` / `std::promise` | 재연결 요청(`DeviceCamera`, `FileVideoSource`), 세그먼트 닫기 대기(`AsyncSegmentWriter`) |
+| 10 | 저장 전용 스레드 | `src/storage/AsyncSegmentWriter.*` (채널마다 인코더 스레드와 저장 스레드 분리) |
+| 11 | libcurl HTTP 클라이언트 | `src/net/CurlHttpClient.*` (libcurl이 없으면 cpp-httplib로 빌드) |
+| 12 | 샘플 입력 데이터 | `samples/input/` (영상 4개 + 센서 CSV 3개), `config/file_input.json`, `scripts/make_sample_inputs.py` |
 
-자세한 이유와 결정은 `docs/DEVLOG.md` §12에 있습니다.
+1~6은 `docs/DEVLOG.md` §12, 7~12는 DESIGN §16과 DEVLOG §13에 이유와 결정이 있습니다.
 
-### 남은 것 (7~12, 아직 시작 안 함)
+### 남은 것
 
-| # | 명세 | 현재 상태 |
-|---|---|---|
-| 7 | `IVideoSource` 구현: `FileVideoSource`, `WebcamVideoSource`, `NetworkStreamVideoSource` | 시뮬레이터(`SimulatedGmslCamera`)와 V4L2(`DeviceCamera`)만 있음 |
-| 8 | `ISensorSource` 구현: `CsvSensorSource` (CSV 파일 재생) | 시뮬레이션 센서만 있음 |
-| 9 | `std::future` / `std::promise` 사용 | 쓰지 않음 |
-| 10 | 저장 전용 스레드 분리 | 인코딩과 파일 기록이 채널 레코더 스레드 하나에서 함께 실행됨 |
-| 11 | HTTP 클라이언트로 libcurl 사용 | 직접 구현한 HTTP 클라이언트(`IHttpClient`) 사용 |
-| 12 | 샘플 입력 데이터 (영상 파일, 센서 CSV 등) | 출력 샘플만 `samples/`에 있음 |
-
-7·8·12는 같이 하는 것이 자연스럽습니다(파일 입력 소스와 그 입력 샘플).
+- 실제 웹캠, 실제 RTSP 카메라로는 시험하지 못함(README §7).
+- 제출 전에 이 파일을 지우거나 정리.
 
 ## 2. 개발 환경
 
 - Ubuntu 22.04 (WSL2 가능). CMake 3.22 이상 필요 — Ubuntu 20.04의 3.16은 너무 오래됨.
 - 빌드: `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j`
 - 실제 브로커 테스트에는 `mosquitto`, `mosquitto-clients`가 필요합니다.
+- 파일·웹캠·네트워크 입력과 그 테스트에는 `ffmpeg`, libcurl 클라이언트에는 `libcurl4-openssl-dev`가 필요합니다. 없으면 ffmpeg 테스트는 건너뛰고(SKIP), 상태 보고는 cpp-httplib를 씁니다. 다른 ffmpeg를 쓰려면 `GMSL_FFMPEG=/경로/ffmpeg`.
+- 샘플 입력을 다시 만들려면 `python3 scripts/make_sample_inputs.py` (libx264가 있는 ffmpeg 필요).
 
 ### 테스트
 
 ```bash
-(cd build && ctest -j8 --output-on-failure)          # C++ 152개
+(cd build && ctest -j8 --output-on-failure)          # C++ 188개
 (cd server && python3 -m unittest -q test_status_server)  # Python 25개
 python3 scripts/smoke_test.py                        # 39개
 bash scripts/test_real_broker.sh                     # 28개 (TLS 빌드면 37개)

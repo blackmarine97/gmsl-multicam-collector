@@ -32,6 +32,10 @@ public:
     bool waitForSubscription(const std::string& topic, std::chrono::milliseconds timeout);
     std::optional<mqtt::PublishMessage> waitForPublish(const std::string& topic, std::chrono::milliseconds timeout);
 
+    /// false: PINGREQ is read but never answered (a broker that hangs without closing).
+    void setAnswerPings(bool answer) { answerPings_.store(answer); }
+    int pingCount() const { return pings_.load(); }
+
     int connectCount() const { return connects_.load(); }
     std::optional<mqtt::ConnectOptions> lastConnect() const;
 
@@ -50,6 +54,8 @@ private:
     std::vector<mqtt::PublishMessage> received_;
     std::optional<mqtt::ConnectOptions> lastConnect_;
     std::atomic<int> connects_{0};
+    std::atomic<bool> answerPings_{true};
+    std::atomic<int> pings_{0};
     std::uint16_t nextId_{1};
 };
 

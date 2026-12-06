@@ -49,6 +49,8 @@ public:
     /// underneath a read.
     bool reconnect() override;
     CameraStats stats() const override;
+    /// Without loop: true once the file has been played to its end.
+    bool finished() const override { return ended_.load(); }
 
     /// The ffmpeg arguments that open `config.path`.
     static std::vector<std::string> inputArgs(const FileVideoSourceConfig& config);
@@ -70,6 +72,7 @@ private:
 
     std::atomic<double> fps_;
     std::atomic<bool> running_{false};
+    std::atomic<bool> ended_{false};  // loop off and the file has been played to its end
     std::thread thread_;
 
     std::mutex reconnectMutex_;

@@ -23,6 +23,7 @@ add_executable(gmsl_unit_tests
     unit/DeviceCameraTest.cpp
     unit/VideoSourcesTest.cpp
     unit/AsyncSegmentWriterTest.cpp
+    unit/DiskFullTest.cpp
     unit/CsvSensorSourceTest.cpp
     unit/SegmentSchedulerTest.cpp
     unit/MqttCodecTest.cpp

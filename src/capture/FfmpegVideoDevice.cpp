@@ -47,6 +47,19 @@ void FfmpegVideoDevice::open() {
     posix_spawn_file_actions_adddup2(&actions, pipeFds[1], STDOUT_FILENO);
     posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
     // ffmpeg's own error messages go to the collector's stderr, next to its log.
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 34))
+    // Everything else stays with the collector. Segment files are std::ofstreams,
+    // which cannot be opened O_CLOEXEC: inherited, a deleted segment would keep its
+    // disk space for as long as this ffmpeg runs, defeating the storage limits.
+    posix_spawn_file_actions_addclosefrom_np(&actions, STDERR_FILENO + 1);
+#endif
+
+    // Own process group: Ctrl+C in the terminal goes to the collector only, which
+    // then stops ffmpeg itself after the last frames are recorded.
+    posix_spawnattr_t attr;
+    posix_spawnattr_init(&attr);
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
+    posix_spawnattr_setpgroup(&attr, 0);
 
     const auto args = commandLine();
     std::vector<char*> argv;
@@ -54,8 +67,9 @@ void FfmpegVideoDevice::open() {
     argv.push_back(nullptr);
 
     pid_t pid = -1;
-    const int rc = ::posix_spawnp(&pid, argv[0], &actions, nullptr, argv.data(), environ);
+    const int rc = ::posix_spawnp(&pid, argv[0], &actions, &attr, argv.data(), environ);
     posix_spawn_file_actions_destroy(&actions);
+    posix_spawnattr_destroy(&attr);
     ::close(pipeFds[1]);
     if (rc != 0) {
         ::close(pipeFds[0]);

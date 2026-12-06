@@ -103,6 +103,10 @@ def main() -> int:
         failed |= over
         verdict = "" if limit is None else (" FAIL" if over else " ok")
         print(f"  {name}: {len(sensors[name][1])} samples, worst |dt| {max_dt[name]:.2f} ms{verdict}")
+    # A limit for a sensor that wrote nothing is a failure, not a pass by default.
+    for name in sorted(set(limits) - set(names)):
+        print(f"  {name}: no data recorded FAIL")
+        failed = True
     return 1 if failed else 0
 
 

@@ -31,14 +31,20 @@ public:
     explicit SegmentManifest(const std::filesystem::path& file);
     /// Reads a manifest written by an earlier run; malformed rows are skipped.
     static std::vector<SegmentEntry> load(const std::filesystem::path& file);
+    /// Never throws for a write failure (disk full): the row is kept and written
+    /// with the next one. Handlers run either way; an exception from one is logged.
     void append(const SegmentEntry& entry);
     /// Adds a handler called after each append, outside the lock, in the order added.
     /// Register every handler before recording starts.
     void onAppend(std::function<void(const SegmentEntry&)> handler) { onAppend_.push_back(std::move(handler)); }
 
 private:
+    void writePending();  // under mutex_
+
     std::mutex mutex_;
     std::ofstream out_;
+    std::string pending_;        // rows not yet on disk
+    bool afterFailure_{false};   // the last write failed and may have left half a row
     std::vector<std::function<void(const SegmentEntry&)>> onAppend_;
 };
 

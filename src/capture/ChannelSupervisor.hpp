@@ -17,6 +17,7 @@ enum class ChannelState {
     Starting,  // no frame seen yet
     Healthy,   // frames are arriving
     Down,      // no frame for stallTimeout; reconnecting with backoff
+    Finished,  // the input ended on purpose (a file played once); never reconnected
 };
 
 const char* toString(ChannelState state);
@@ -48,8 +49,12 @@ struct SupervisorConfig {
 /// returns true. The other channels keep recording throughout: the synchronizer
 /// emits partial sets for the missing channel.
 ///
+/// A source that reports finished() (a file played once) moves to Finished and
+/// is left alone.
+///
 /// tick() holds the whole state machine and takes time from IClock, so tests can
-/// drive it step by step without threads.
+/// drive it step by step without threads. reconnect() runs outside the lock, so
+/// snapshot() never waits for a slow reconnect.
 class ChannelSupervisor {
 public:
     using EventHandler = std::function<void(const ChannelHealth& health, const std::string& detail)>;
@@ -78,7 +83,8 @@ private:
 
     void run();
     void enterDown(Channel& ch, TimestampNs now);
-    void attemptReconnect(Channel& ch, TimestampNs now);
+    static bool attemptReconnect(IVideoSource& camera, int channel);
+    void scheduleNextAttempt(Channel& ch, TimestampNs now, bool ok);
 
     const IClock& clock_;
     const SupervisorConfig config_;

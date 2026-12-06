@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <iomanip>
+#include <utility>
 
 #include "core/Logger.hpp"
 
@@ -13,11 +14,14 @@ SensorRecorder::SensorRecorder(std::filesystem::path root, TimestampNs segmentDu
 SensorRecorder::~SensorRecorder() { stop(); }
 
 void SensorRecorder::onSample(const SensorSample& sample) {
-    if (recording_.load()) queue_.push(sample);
+    std::lock_guard lock(recordingMutex_);
+    if (recording_) queue_.push(sample);  // DropOldest: never blocks under the lock
 }
 
 void SensorRecorder::setRecording(bool enabled) {
-    if (recording_.exchange(enabled) && !enabled) queue_.push(SensorSample{});  // close marker
+    std::lock_guard lock(recordingMutex_);
+    const bool was = std::exchange(recording_, enabled);
+    if (was && !enabled) queue_.push(SensorSample{});  // close marker: the last item of this recording
 }
 
 void SensorRecorder::start() {

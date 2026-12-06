@@ -1,5 +1,8 @@
 #include "control/FaultCommands.hpp"
 
+#include <cstdint>
+#include <limits>
+
 namespace gmsl {
 namespace {
 
@@ -14,7 +17,11 @@ public:
             return CommandResult::failure("missing integer param 'channel'");
         if (seconds == params.end() || !seconds->is_number())
             return CommandResult::failure("missing numeric param 'seconds'");
-        if (auto error = control_.injectLinkFailure(channel->get<int>(), seconds->get<double>()); !error.empty())
+        // Read wide, then range-check: get<int>() would wrap 4294967296 to channel 0.
+        // (Unsigned values past INT64_MAX come out negative and are rejected too.)
+        const auto ch = channel->get<std::int64_t>();
+        if (ch < 0 || ch > std::numeric_limits<int>::max()) return CommandResult::failure("channel " + channel->dump() + " out of range");
+        if (auto error = control_.injectLinkFailure(static_cast<int>(ch), seconds->get<double>()); !error.empty())
             return CommandResult::failure(error);
         return CommandResult::success("link failure injected", params);
     }

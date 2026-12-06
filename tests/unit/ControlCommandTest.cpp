@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include "control/ControlCommand.hpp"
+#include "control/FaultCommands.hpp"
 #include "control/RecordingCommands.hpp"
 #include "net/MqttControlChannel.hpp"
 
@@ -138,6 +139,40 @@ TEST(ControlCommandParse, HostilePayloadsAlwaysYieldASerializableError) {
         const auto payload = toAckPayload(cmd, CommandResult::failure(std::get<std::string>(parsed)));
         EXPECT_EQ(nlohmann::json::parse(payload).at("ok"), false) << bad;
     }
+}
+
+/// Copying a parsed json value recurses per nesting level; a deep payload would
+/// overflow the MQTT thread's stack. Rejected before parsing.
+TEST(ControlCommandParse, DeepOrHugePayloadsAreRejectedBeforeParsing) {
+    const std::string deep = R"({"command":"x","params":{"a":)" + std::string(1000, '[') + std::string(1000, ']') + "}}";
+    const auto parsed = parseControlCommand(deep);
+    ASSERT_TRUE(std::holds_alternative<std::string>(parsed));
+    EXPECT_NE(std::get<std::string>(parsed).find("nested deeper"), std::string::npos);
+
+    const std::string huge = R"({"command":"x","params":{"a":")" + std::string(kMaxCommandBytes, 'a') + R"("}})";
+    EXPECT_TRUE(std::holds_alternative<std::string>(parseControlCommand(huge)));
+
+    // Brackets inside strings do not count; ordinary nesting passes.
+    EXPECT_TRUE(std::holds_alternative<ControlCommand>(
+        parseControlCommand(R"({"command":"x","params":{"note":"[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[","a":{"b":[1]}}})")));
+}
+
+TEST(CommandDispatcher, LinkFailureChannelIsNotTruncated) {
+    struct Faults final : IFaultControl {
+        int lastChannel = -1;
+        std::string injectLinkFailure(int channel, double) override {
+            lastChannel = channel;
+            return {};
+        }
+    } faults;
+    CommandDispatcher d;
+    registerFaultCommands(d, faults);
+    for (const auto& ch : {nlohmann::json(4294967296LL), nlohmann::json(-1), nlohmann::json(18446744073709551615ULL)}) {
+        EXPECT_FALSE(d.dispatch({"", "inject_link_failure", {{"channel", ch}, {"seconds", 1}}}).ok) << ch;
+        EXPECT_EQ(faults.lastChannel, -1) << "must not reach channel 0: " << ch;
+    }
+    EXPECT_TRUE(d.dispatch({"", "inject_link_failure", {{"channel", 2}, {"seconds", 1}}}).ok);
+    EXPECT_EQ(faults.lastChannel, 2);
 }
 
 TEST(CommandDispatcher, BitrateMustBeAnIntegerInIntRange) {

@@ -26,13 +26,14 @@ struct FileFixture {
     FrameCollector sink;
     std::unique_ptr<FileVideoSource> source;
 
-    explicit FileFixture(bool withTrigger = true, double fps = 30) {
+    explicit FileFixture(bool withTrigger = true, double fps = 30, bool loop = true) {
         FileVideoSourceConfig c;
         c.channel = 2;
         c.path = "clip.mp4";
         c.width = 4;
         c.height = 2;
         c.fps = fps;
+        c.loop = loop;
         source = std::make_unique<FileVideoSource>(c, clock, withTrigger ? &trigger : nullptr,
                                                    FrameBufferPool::create(VideoFrame::i420Size(4, 2), 2, 8),
                                                    std::make_unique<FakeVideoDevice>(device));
@@ -129,19 +130,37 @@ TEST(FileVideoSource, UndecodableFileFailsAtStartAndReconnectRetries) {
     EXPECT_TRUE(f.sink.waitFor(1));
 }
 
-TEST(FileVideoSource, EndOfInputClosesUntilReconnect) {
+TEST(FileVideoSource, DecoderFailureWhileLoopingClosesUntilReconnect) {
     FileFixture f;
     f.queue(1);
     f.source->start(f.sink);
     f.trigger.fire(1'000'000);
     ASSERT_TRUE(f.sink.waitFor(1));
-    f.device->nextFails = true;  // ffmpeg exited: end of a non-looping file
+    f.device->nextFails = true;  // ffmpeg died although it was told to loop
     f.trigger.fire(2'000'000);
     ASSERT_TRUE(FileFixture::waitUntil([&] { return f.device->closes.load() == 1; }));
+    EXPECT_FALSE(f.source->finished()) << "a failure, not the end";
     f.queue(2);
     EXPECT_TRUE(f.reconnect()) << "decoding starts again";
     f.trigger.fire(f.nextPulse += 1'000'000);
     EXPECT_TRUE(f.sink.waitFor(2));
+}
+
+/// Regression: the supervisor saw the silence after the last frame as an outage,
+/// reconnected, and the file played again from the start, forever.
+TEST(FileVideoSource, WithoutLoopTheEndOfTheFileEndsTheChannel) {
+    FileFixture f(true, 30, /*loop*/ false);
+    f.queue(1);
+    f.source->start(f.sink);
+    f.trigger.fire(1'000'000);
+    ASSERT_TRUE(f.sink.waitFor(1));
+    EXPECT_FALSE(f.source->finished());
+    f.device->nextFails = true;  // ffmpeg exited at the end of the file
+    f.trigger.fire(2'000'000);
+    ASSERT_TRUE(FileFixture::waitUntil([&] { return f.source->finished(); }));
+    f.queue(2);
+    EXPECT_FALSE(f.source->reconnect()) << "the file is not played again";
+    EXPECT_EQ(f.device->opens.load(), 1);
 }
 
 TEST(FileVideoSource, WithoutTriggerPacesItselfAtTheConfiguredRate) {

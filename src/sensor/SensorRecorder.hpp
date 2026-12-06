@@ -47,7 +47,11 @@ private:
 
     std::filesystem::path root_;
     std::atomic<TimestampNs> segmentDuration_;
-    std::atomic<bool> recording_{true};
+    // The check of recording_ and the push happen under one lock, as do the switch
+    // and the close marker: a sample can never land behind the marker and reopen a
+    // file after recording stopped.
+    std::mutex recordingMutex_;
+    bool recording_{true};
     BoundedQueue<SensorSample> queue_;
     std::map<std::string, OpenFile> files_;  // worker-thread only
     std::thread thread_;

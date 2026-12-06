@@ -1,10 +1,38 @@
 #include "control/ControlCommand.hpp"
 
+#include <algorithm>
 #include <stdexcept>
 
 namespace gmsl {
+namespace {
+/// Deepest bracket nesting in `text`, ignoring brackets inside strings.
+/// Copying a parsed json value recurses once per level, so a payload like
+/// [[[[... a hundred thousand deep would overflow the MQTT thread's stack.
+std::size_t nestingDepth(std::string_view text) {
+    std::size_t depth = 0, deepest = 0;
+    bool inString = false, escaped = false;
+    for (const char c : text) {
+        if (inString) {
+            if (escaped) escaped = false;
+            else if (c == '\\') escaped = true;
+            else if (c == '"') inString = false;
+        } else if (c == '"') {
+            inString = true;
+        } else if (c == '{' || c == '[') {
+            deepest = std::max(deepest, ++depth);
+        } else if ((c == '}' || c == ']') && depth > 0) {
+            --depth;
+        }
+    }
+    return deepest;
+}
+}  // namespace
 
 std::variant<ControlCommand, std::string> parseControlCommand(std::string_view payload) {
+    if (payload.size() > kMaxCommandBytes)
+        return "command larger than " + std::to_string(kMaxCommandBytes) + " bytes";
+    if (nestingDepth(payload) > kMaxCommandDepth)
+        return "command nested deeper than " + std::to_string(kMaxCommandDepth) + " levels";
     nlohmann::json j;
     try {
         j = nlohmann::json::parse(payload);

@@ -40,22 +40,33 @@ void SegmentFileWriter::open(const SegmentInfo& info) {
     mediaPath_ = root_ / chDir / (stem + extension_);
     framesPath_ = root_ / chDir / (stem + ".frames.csv");
 
-    media_.open(partPath(mediaPath_), std::ios::binary | std::ios::trunc);
-    frames_.open(partPath(framesPath_), std::ios::trunc);
-    if (!media_ || !frames_) throw std::runtime_error("cannot create segment " + mediaPath_.string());
-    frames_ << "frame_index,set_id,sequence,capture_ts_ns,pts_us,keyframe,bytes\n";
-
     current_ = SegmentEntry{};
     current_.channel = info.channel;
     current_.index = info.index;
     current_.file = (std::filesystem::path(chDir) / (stem + extension_)).generic_string();
-    beginMedia(media_, info);
+    failed_ = false;
+
+    media_.open(partPath(mediaPath_), std::ios::binary | std::ios::trunc);
+    frames_.open(partPath(framesPath_), std::ios::trunc);
+    if (media_ && frames_) {
+        frames_ << "frame_index,set_id,sequence,capture_ts_ns,pts_us,keyframe,bytes\n";
+        beginMedia(media_, info);
+    }
+    if (!media_ || !frames_) {
+        // Both or neither: one stream left open would make this writer look open
+        // with the previous segment's state, or make the next open() fail.
+        discard();
+        throw std::runtime_error("cannot create segment " + mediaPath_.string());
+    }
 }
 
 void SegmentFileWriter::write(const EncodedPacket& packet, const FrameRecord& record) {
     if (!media_.is_open()) throw std::logic_error("segment write without open");
     writeMedia(media_, packet);
-    if (!media_) throw std::runtime_error("write failed: " + mediaPath_.string() + " (disk full?)");
+    if (!media_) {
+        failed_ = true;
+        throw std::runtime_error("write failed: " + mediaPath_.string() + " (disk full?)");
+    }
 
     if (current_.frames == 0) {
         current_.startsWithKeyframe = packet.keyframe;
@@ -64,6 +75,10 @@ void SegmentFileWriter::write(const EncodedPacket& packet, const FrameRecord& re
     }
     frames_ << current_.frames << ',' << record.setId << ',' << record.sequence << ',' << record.captureTsNs << ','
             << packet.pts << ',' << (packet.keyframe ? 1 : 0) << ',' << packet.data.size() << '\n';
+    if (!frames_) {
+        failed_ = true;
+        throw std::runtime_error("write failed: " + framesPath_.string() + " (disk full?)");
+    }
 
     ++current_.frames;
     current_.bytes += packet.data.size();
@@ -74,17 +89,46 @@ void SegmentFileWriter::write(const EncodedPacket& packet, const FrameRecord& re
 
 void SegmentFileWriter::close() {
     if (!media_.is_open()) return;
-    try {
-        finishMedia(media_);
-    } catch (const std::exception& e) {
-        LOG_ERROR("storage", "finishing " << current_.file << ": " << e.what());
+    const bool reported = failed_;  // write() already threw for this segment
+    std::string error;
+    if (!failed_) {
+        try {
+            finishMedia(media_);
+        } catch (const std::exception& e) {
+            error = e.what();
+        }
     }
-    media_.close();
+    media_.close();  // flushes: the MP4 index is written here, and can fail here
     frames_.close();
+    if (error.empty() && (media_.fail() || frames_.fail())) error = "flush on close failed (disk full?)";
+    if (failed_ || !error.empty()) {
+        // Incomplete: never renamed, never listed. A reader that trusts segments.csv
+        // and the final names must not get a file without its index or end.
+        discard();
+        if (!reported) throw std::runtime_error("closing " + current_.file + ": " + error);
+        return;
+    }
     std::filesystem::rename(partPath(mediaPath_), mediaPath_);
     std::filesystem::rename(partPath(framesPath_), framesPath_);
     if (manifest_) manifest_->append(current_);
     LOG_DEBUG("storage", "closed " << current_.file << " frames=" << current_.frames << " bytes=" << current_.bytes);
+}
+
+void SegmentFileWriter::discard() noexcept {
+    media_.close();
+    frames_.close();
+    std::error_code ec;
+    if (current_.frames == 0) {
+        // Nothing usable (typical while the disk is full): do not leave a pile of stubs.
+        std::filesystem::remove(partPath(mediaPath_), ec);
+        std::filesystem::remove(partPath(framesPath_), ec);
+        LOG_ERROR("storage", "discarded empty segment " << current_.file);
+    } else {
+        // Frames up to the failure may still be readable (raw H.264 is): keep them
+        // as .part for manual recovery, outside the manifest and retention.
+        LOG_ERROR("storage", "segment " << current_.file << " incomplete after " << current_.frames
+                                        << " frames; left as " << partPath(mediaPath_).filename().string());
+    }
 }
 
 }  // namespace gmsl

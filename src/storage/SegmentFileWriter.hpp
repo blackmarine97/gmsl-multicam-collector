@@ -17,7 +17,9 @@ namespace gmsl {
 ///   <root>/ch<N>/ch<N>_seg<index>.frames.csv   per-frame timestamps
 ///
 /// Files are written as *.part and renamed on close, so a reader never sees a
-/// half-written segment as complete. Subclasses only turn packets into bytes.
+/// half-written segment as complete. A segment with a failed write (or whose
+/// closing flush failed) is never renamed or added to segments.csv: an empty one
+/// is deleted, one with frames stays as *.part. Subclasses only turn packets into bytes.
 class SegmentFileWriter : public ISegmentWriter {
 public:
     void open(const SegmentInfo& info) final;
@@ -38,6 +40,8 @@ protected:
     virtual void finishMedia(std::ostream& out) = 0;
 
 private:
+    void discard() noexcept;
+
     const std::filesystem::path root_;
     const std::shared_ptr<SegmentManifest> manifest_;
     const std::string extension_;
@@ -49,6 +53,7 @@ private:
     std::uint64_t totalBytes_{0};
     std::optional<std::uint64_t> lastIndex_;
     unsigned attempt_{0};
+    bool failed_{false};  // a write of the open segment failed
 };
 
 }  // namespace gmsl

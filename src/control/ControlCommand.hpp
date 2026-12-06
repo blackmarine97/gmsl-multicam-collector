@@ -31,6 +31,11 @@ struct CommandResult {
     static CommandResult failure(std::string msg) { return {false, std::move(msg), nlohmann::json::object()}; }
 };
 
+/// Limits on untrusted command payloads (MQTT, REST). Real commands are a few
+/// hundred bytes and three levels deep.
+inline constexpr std::size_t kMaxCommandBytes = 64 * 1024;
+inline constexpr std::size_t kMaxCommandDepth = 32;
+
 /// Returns the command or a human-readable parse error.
 std::variant<ControlCommand, std::string> parseControlCommand(std::string_view payload);
 

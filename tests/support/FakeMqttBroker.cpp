@@ -78,7 +78,10 @@ void FakeMqttBroker::serve(net::TcpSocket& client) {
                         cv_.notify_all();
                         break;
                     }
-                    case mqtt::PacketType::PingReq: send(mqtt::encodePingResp()); break;
+                    case mqtt::PacketType::PingReq:
+                        pings_.fetch_add(1);
+                        if (answerPings_.load()) send(mqtt::encodePingResp());
+                        break;
                     case mqtt::PacketType::Disconnect: return;
                     default: break;
                 }

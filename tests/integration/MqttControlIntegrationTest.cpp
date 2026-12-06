@@ -150,6 +150,47 @@ TEST(MqttControlIntegration, KeepAlivePingsAreSent) {
     client.stop();
 }
 
+/// A peer that accepts the connection and then stops reading (a host that vanished
+/// without a reset) must not block the sender forever.
+TEST(TcpSocketSend, PeerThatStopsReadingTimesOut) {
+    net::TcpListener listener;
+    auto sender = net::TcpSocket::connect("127.0.0.1", listener.port(), 1s);
+    auto peer = listener.accept(1s);  // accepted, never read
+    ASSERT_TRUE(peer);
+    sender.setSendTimeout(200ms);
+    const std::vector<std::uint8_t> big(64 * 1024 * 1024);  // far beyond both socket buffers
+    const auto start = std::chrono::steady_clock::now();
+    try {
+        sender.sendAll(big.data(), big.size());
+        FAIL() << "send of 64 MB to a peer that never reads completed";
+    } catch (const std::runtime_error& e) {
+        EXPECT_NE(std::string(e.what()).find("timed out"), std::string::npos) << e.what();
+    }
+    EXPECT_LT(std::chrono::steady_clock::now() - start, 5s);
+}
+
+/// Regular publishes must not stand in for pings: they prove nothing about the broker.
+/// A broker that stops answering is noticed and the client reconnects.
+TEST(MqttControlIntegration, SilentBrokerIsDetectedWhilePublishing) {
+    test::FakeMqttBroker broker;
+    auto cfg = clientConfig(broker.port());
+    cfg.connect.keepAliveSec = 1;
+    mqtt::Client client(cfg);
+    client.start();
+    for (int i = 0; i < 100 && !client.isConnected(); ++i) std::this_thread::sleep_for(10ms);
+    ASSERT_TRUE(client.isConnected());
+    broker.setAnswerPings(false);
+
+    // Publish every 100 ms, far more often than keepAlive / 2.
+    for (int i = 0; i < 40 && broker.connectCount() < 2; ++i) {
+        client.publish("gmsl/dev1/status", "{}");
+        std::this_thread::sleep_for(100ms);
+    }
+    EXPECT_GE(broker.pingCount(), 1) << "PINGREQ is sent even while publishing";
+    EXPECT_GE(broker.connectCount(), 2) << "an unanswered ping ends the session and the client reconnects";
+    client.stop();
+}
+
 /// The assignment's topics: status published on video/status, start/stop accepted on video/control.
 TEST(MqttControlIntegration, SharedTopicsCarryStatusAndStartStop) {
     test::FakeMqttBroker broker;

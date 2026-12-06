@@ -21,11 +21,17 @@ public:
     TcpSocket(const TcpSocket&) = delete;
     TcpSocket& operator=(const TcpSocket&) = delete;
 
-    /// Throws std::runtime_error on failure.
+    /// A send that makes no progress for this long throws, so a peer that vanished
+    /// without a reset cannot block the sender until TCP gives up (many minutes).
+    /// Same limit as TLS sends.
+    static constexpr std::chrono::milliseconds kDefaultSendTimeout{10000};
+
+    /// Throws std::runtime_error on failure. The socket gets kDefaultSendTimeout.
     static TcpSocket connect(const std::string& host, std::uint16_t port, std::chrono::milliseconds timeout);
 
     bool valid() const override { return fd_ >= 0; }
     void sendAll(const std::uint8_t* data, std::size_t size) override;
+    void setSendTimeout(std::chrono::milliseconds timeout);
     RecvResult receive(std::uint8_t* buffer, std::size_t capacity, std::chrono::milliseconds timeout) override;
     void shutdown() override;
     void close() override;

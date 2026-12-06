@@ -29,6 +29,9 @@ public:
     /// with backoff by ChannelSupervisor while the channel is down.
     virtual bool reconnect() = 0;
     virtual CameraStats stats() const = 0;
+    /// True once the input has ended on purpose (a file played to its end without
+    /// loop). The supervisor then stops treating the silence as an outage.
+    virtual bool finished() const { return false; }
 };
 
 /// Implemented by simulated hardware only: lets tests and the

@@ -7,6 +7,7 @@
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #include <cerrno>
@@ -66,7 +67,9 @@ TcpSocket TcpSocket::connect(const std::string& host, std::uint16_t port, std::c
             ::freeaddrinfo(result);
             const int one = 1;
             setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-            return TcpSocket(fd);
+            TcpSocket socket(fd);
+            socket.setSendTimeout(kDefaultSendTimeout);
+            return socket;
         }
         ::close(fd);
     }
@@ -80,6 +83,8 @@ void TcpSocket::sendAll(const std::uint8_t* data, std::size_t size) {
         const ssize_t n = ::send(fd_, data + sent, size - sent, MSG_NOSIGNAL);
         if (n < 0) {
             if (errno == EINTR) continue;
+            // SO_SNDTIMEO expired: the peer stopped reading (host gone, NAT entry dropped).
+            if (errno == EAGAIN || errno == EWOULDBLOCK) throw std::runtime_error("send timed out");
             throw sysError("send");
         }
         sent += static_cast<std::size_t>(n);
@@ -95,6 +100,13 @@ TcpSocket::RecvResult TcpSocket::receive(std::uint8_t* buffer, std::size_t capac
     if (n == 0) return {RecvStatus::Closed, 0};
     if (n < 0) return {errno == EINTR ? RecvStatus::Timeout : RecvStatus::Error, 0};
     return {RecvStatus::Data, static_cast<std::size_t>(n)};
+}
+
+void TcpSocket::setSendTimeout(std::chrono::milliseconds timeout) {
+    timeval tv{};
+    tv.tv_sec = static_cast<time_t>(timeout.count() / 1000);
+    tv.tv_usec = static_cast<suseconds_t>((timeout.count() % 1000) * 1000);
+    if (fd_ >= 0) setsockopt(fd_, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 }
 
 void TcpSocket::shutdown() {

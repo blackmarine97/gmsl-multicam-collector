@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -113,5 +114,29 @@ TEST(SensorRecorder, FollowsRecordingStateAndNeverReusesAnIndex) {
     EXPECT_EQ(rec.samplesWritten(), 15u);
     EXPECT_TRUE(std::filesystem::exists(dir / "sensors/imu0_seg000000.csv"));
     EXPECT_TRUE(std::filesystem::exists(dir / "sensors/imu0_seg000001.csv"));
+    std::filesystem::remove_all(dir);
+}
+
+/// Regression: a sample that passed the recording check just before stop pushed its
+/// close marker was queued behind the marker, reopened a file, and from then on the
+/// sensor's segment index ran one ahead of the video's.
+TEST(SensorRecorder, NoSampleLandsAfterRecordingStops) {
+    const auto dir = std::filesystem::temp_directory_path() / "gmsl_sensor_stop_race_test";
+    for (int trial = 0; trial < 50; ++trial) {
+        std::filesystem::remove_all(dir);
+        SensorRecorder rec(dir, 3600 * kNsPerSec, 100000);
+        rec.start();
+        SimulatedAccelerometer imu("imu0", 100.0, 1);
+        std::atomic<bool> go{true};
+        std::thread sampler([&] {
+            for (TimestampNs t = 0; go.load(); t += kNsPerMs) rec.onSample(imu.read(t));
+        });
+        std::this_thread::sleep_for(std::chrono::microseconds(200));
+        rec.setRecording(false);
+        go.store(false);
+        sampler.join();
+        rec.stop();
+        ASSERT_FALSE(std::filesystem::exists(dir / "sensors/imu0_seg000001.csv")) << "trial " << trial;
+    }
     std::filesystem::remove_all(dir);
 }

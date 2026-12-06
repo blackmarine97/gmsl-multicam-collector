@@ -156,12 +156,16 @@ bool Client::connectOnce() {
 
 void Client::session() {
     try {
-        for (const auto& [topic, qos] : subscriptions_) send(encodeSubscribe(nextPacketId_++, topic, qos));
+        for (const auto& [topic, qos] : subscriptions_) {
+            if (nextPacketId_ == 0) nextPacketId_ = 1;  // 0 is not a valid packet identifier
+            send(encodeSubscribe(nextPacketId_++, topic, qos));
+        }
         setConnected(true);
 
         const auto keepAlive = std::chrono::seconds(config_.connect.keepAliveSec);
         bool pingOutstanding = false;
         auto pingSentAt = Clock::now();
+        auto lastReceived = Clock::now();
         PacketParser parser;
         std::uint8_t buf[4096];
 
@@ -176,6 +180,7 @@ void Client::session() {
                 return;
             }
             if (r.status == net::IByteStream::RecvStatus::Data) {
+                lastReceived = Clock::now();
                 parser.feed(buf, r.bytes);
                 while (auto p = parser.next()) {
                     switch (p->type) {
@@ -215,7 +220,11 @@ void Client::session() {
                 std::lock_guard lock(sendMutex_);
                 lastSend = lastSend_;
             }
-            if (!pingOutstanding && now - lastSend >= keepAlive / 2) {
+            // Ping when either direction has been quiet. Our own publishes keep the broker
+            // from timing us out, but only a reply proves the broker is still there: without
+            // the receive check, a status publish every few seconds would suppress every
+            // PINGREQ and a dead broker would go unnoticed until TCP gave up.
+            if (!pingOutstanding && (now - lastSend >= keepAlive / 2 || now - lastReceived >= keepAlive / 2)) {
                 send(encodePingReq());
                 pingOutstanding = true;
                 pingSentAt = now;

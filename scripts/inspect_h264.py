@@ -109,7 +109,8 @@ def main() -> int:
     out = resolve_run(Path(sys.argv[1]))
     print(f"Inspecting {out}")
     with open(out / "segments.csv", newline="") as f:
-        segments = list(csv.DictReader(f))
+        # A write that failed on a full disk can leave a fragment row: skip rows that are not whole.
+        segments = [row for row in csv.DictReader(f) if (row.get("frames") or "").isdigit() and row.get("file")]
     deleted_path = out / "deleted_segments.csv"
     deleted = set()
     if deleted_path.exists():
@@ -130,6 +131,9 @@ def main() -> int:
         print(f"[{'OK ' if ok else 'BAD'}] {seg['file']}: {detail}")
     suffix = f" ({len(deleted)} removed by retention)" if deleted else ""
     print(f"\n{checked - problems}/{checked} segments OK{suffix}")
+    if checked == 0:
+        print("FAIL: no segment to inspect (nothing recorded, or every segment deleted)")
+        return 1
     return 1 if problems else 0
 
 

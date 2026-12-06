@@ -26,6 +26,9 @@ jobs:
       - name: Status server contract tests
         working-directory: server
         run: python3 -m unittest -v test_status_server.py
+      - name: Analysis tool tests (verify_sync, inspect_h264, align_sensors)
+        working-directory: scripts
+        run: python3 -m unittest -v test_verify_tools
       - name: End-to-end smoke test
         run: python3 scripts/smoke_test.py --bin build/src/gmsl_collector
       - name: Real MQTT broker

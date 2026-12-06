@@ -9,9 +9,11 @@ the raw per-channel capture timestamps:
   3. Per-frame timestamps in chN/*.frames.csv match sync_log.csv   -> files = log
   4. Every set lands in the same segment index on all channels     -> aligned split
   5. Every segment starts with a keyframe                          -> independently decodable
-  6. Per-channel frame period / jitter                              -> 20..30 fps
+  6. Per-channel frame period / jitter                              -> configured fps range
+  7. Video segments were recorded at all                            -> not a log without files
 
 Usage:  scripts/verify_sync.py <output_dir> [--threshold-ms 2] [--min-complete 0.95] [--json report.json]
+                               [--min-fps N] [--max-fps N]
 Exit code 0 = PASS, 1 = FAIL, 2 = bad input.
 """
 from __future__ import annotations
@@ -49,12 +51,27 @@ def read_csv(path: Path) -> list[dict]:
         return list(csv.DictReader(f))
 
 
+def fps_range(run: Path, min_fps: float | None, max_fps: float | None) -> tuple[float, float]:
+    """The frame-rate window the run was configured for: a 60 fps run is not a failure."""
+    video = {}
+    config = run / "config_used.json"
+    if config.exists():
+        try:
+            video = json.loads(config.read_text()).get("video", {})
+        except (OSError, ValueError):
+            video = {}
+    return (min_fps if min_fps is not None else float(video.get("minFps", 20.0)),
+            max_fps if max_fps is not None else float(video.get("maxFps", 30.0)))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("output_dir", type=Path)
     ap.add_argument("--threshold-ms", type=float, default=2.0)
     ap.add_argument("--min-complete", type=float, default=0.95, help="minimum ratio of complete sets")
     ap.add_argument("--json", type=Path, help="write machine-readable report here")
+    ap.add_argument("--min-fps", type=float, help="default: video.minFps of the run's config_used.json, else 20")
+    ap.add_argument("--max-fps", type=float, help="default: video.maxFps of the run's config_used.json, else 30")
     args = ap.parse_args()
 
     out: Path = resolve_run(args.output_dir)
@@ -99,7 +116,9 @@ def main() -> int:
 
     # --- 3 + 4 + 5: per-segment files ----------------------------------------
     seg_path = out / "segments.csv"
-    segments = read_csv(seg_path) if seg_path.exists() else []
+    # A write that failed on a full disk can leave a fragment row: skip rows that are not whole.
+    segments = [seg for seg in (read_csv(seg_path) if seg_path.exists() else [])
+                if seg.get("starts_with_keyframe") in ("0", "1") and (seg.get("channel") or "").isdigit()]
     set_segment: dict[int, dict[int, int]] = defaultdict(dict)  # set -> {channel: segment}
     ts_mismatch = 0
     frames_checked = 0
@@ -124,6 +143,11 @@ def main() -> int:
             if set_ts.get(sid, {}).get(ch) != cap:
                 ts_mismatch += 1
     misaligned = [sid for sid, m in set_segment.items() if len(set(m.values())) > 1]
+    # Without this, a run whose video never reached the disk (every write failed, or
+    # recording stopped before the first segment closed) passed on sync_log.csv alone.
+    kept = [seg for seg in segments if seg["file"] not in deleted]
+    checks.append(("video segments recorded", bool(kept) and frames_checked > 0,
+                   f"{len(kept)} segment files, {frames_checked} frames"))
     if segments:
         checks.append(("frame files agree with sync log", ts_mismatch == 0,
                        f"{frames_checked} frames cross-checked, {ts_mismatch} mismatches, "
@@ -143,8 +167,9 @@ def main() -> int:
             period_info[ch] = {"median_ms": round(med, 3), "fps": round(1000.0 / med, 2),
                                "stdev_ms": round(statistics.pstdev([d for d in deltas if d < 1.5 * med]), 3)}
     if period_info:
-        fps_ok = all(20.0 - 0.5 <= v["fps"] <= 30.0 + 0.5 for v in period_info.values())
-        checks.append(("per-channel frame rate in 20..30 fps", fps_ok,
+        min_fps, max_fps = fps_range(out, args.min_fps, args.max_fps)
+        fps_ok = all(min_fps - 0.5 <= v["fps"] <= max_fps + 0.5 for v in period_info.values())
+        checks.append((f"per-channel frame rate in {min_fps:g}..{max_fps:g} fps", fps_ok,
                        ", ".join(f"ch{c}={v['fps']}" for c, v in period_info.items())))
 
     # --- report ----------------------------------------------------------------

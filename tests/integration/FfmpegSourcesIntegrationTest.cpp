@@ -117,6 +117,34 @@ TEST(FfmpegSources, MissingBinaryFailsToOpen) {
     EXPECT_THROW(device.open(), std::runtime_error);
 }
 
+/// Regression: ffmpeg inherited every segment file open at spawn time (ofstreams
+/// are not close-on-exec), so deleted segments kept their disk space. A stand-in
+/// script lists the descriptors it was started with.
+TEST(FfmpegSources, ChildDoesNotInheritOpenFiles) {
+    const fs::path dir = fs::temp_directory_path() / "gmsl_fd_inherit_it";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const auto script = dir / "fake_ffmpeg";
+    const auto listing = dir / "fds.txt";
+    std::ofstream(script) << "#!/bin/sh\nls -l /proc/$$/fd > '" << listing.string() << "'\n";
+    fs::permissions(script, fs::perms::owner_all);
+    std::ofstream segment(dir / "open_segment.h264.part");  // open while the child starts
+    ASSERT_TRUE(segment);
+
+    FfmpegVideoDevice device({script.string(), {"-i", "x"}, 32, 18});
+    device.open();
+    for (int i = 0; i < 50; ++i) {  // the script exits: Error
+        DeviceBuffer b;
+        if (device.next(b, 100) == IVideoDevice::WaitResult::Error) break;
+    }
+    device.close();
+    std::ifstream in(listing);
+    const std::string fds((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    ASSERT_FALSE(fds.empty());
+    EXPECT_EQ(fds.find("open_segment"), std::string::npos) << fds;
+    fs::remove_all(dir);
+}
+
 TEST(FfmpegSources, RecordedFilesReplayInSyncThroughThePipeline) {
     REQUIRE_FFMPEG();
     const fs::path dir = fs::temp_directory_path() / "gmsl_file_backend_it";

@@ -13,6 +13,7 @@ const char* toString(ChannelState state) {
         case ChannelState::Starting: return "starting";
         case ChannelState::Healthy: return "healthy";
         case ChannelState::Down: return "down";
+        case ChannelState::Finished: return "finished";
     }
     return "unknown";
 }
@@ -67,18 +68,29 @@ std::vector<ChannelHealth> ChannelSupervisor::snapshot() const {
 
 void ChannelSupervisor::tick() {
     std::vector<std::pair<ChannelHealth, std::string>> events;
+    std::vector<std::size_t> toReconnect;
+    TimestampNs now = 0;
     {
         std::lock_guard lock(mutex_);
-        const TimestampNs now = clock_.now();
+        now = clock_.now();
         if (!initialized_) {
             for (auto& ch : channels_) ch.lastFrameAt = now;
             initialized_ = true;
         }
-        for (auto& ch : channels_) {
+        for (std::size_t i = 0; i < channels_.size(); ++i) {
+            auto& ch = channels_[i];
+            if (ch.health.state == ChannelState::Finished) continue;
             const TimestampNs delivered = ch.camera->stats().lastDeliveryNs;
             const bool newFrame = delivered > ch.lastFrameAt;
             const TimestampNs previousFrameAt = ch.lastFrameAt;
             if (newFrame) ch.lastFrameAt = delivered;
+
+            if (ch.camera->finished()) {
+                // The input ended on purpose (a file without loop): not an outage.
+                ch.health.state = ChannelState::Finished;
+                events.emplace_back(ch.health, "input ended");
+                continue;
+            }
 
             switch (ch.health.state) {
                 case ChannelState::Starting:
@@ -91,7 +103,7 @@ void ChannelSupervisor::tick() {
                     } else if (now - ch.lastFrameAt >= config_.stallTimeoutNs) {
                         enterDown(ch, now);
                         events.emplace_back(ch.health, "no frame for " + std::to_string(nsToMs(now - ch.lastFrameAt)) + " ms");
-                        attemptReconnect(ch, now);
+                        toReconnect.push_back(i);
                     }
                     break;
                 case ChannelState::Down:
@@ -102,12 +114,25 @@ void ChannelSupervisor::tick() {
                         ch.health.totalDowntimeNs += outage;
                         events.emplace_back(ch.health, "recovered after " + std::to_string(nsToMs(outage)) + " ms");
                     } else if (now >= ch.nextAttemptAt) {
-                        attemptReconnect(ch, now);
+                        toReconnect.push_back(i);
                     }
                     break;
+                case ChannelState::Finished: break;
             }
+            if (!toReconnect.empty() && toReconnect.back() == i) ++ch.health.reconnectAttempts;
         }
     }
+
+    // reconnect() can block for seconds (a file source decodes its first frame), so it
+    // runs without the lock: snapshot() callers (status, metrics, MQTT) never wait on it.
+    // Only this thread changes channels_, so the indices stay valid.
+    std::vector<std::pair<std::size_t, bool>> results;
+    for (const std::size_t i : toReconnect) results.emplace_back(i, attemptReconnect(*channels_[i].camera, channels_[i].health.channel));
+    if (!results.empty()) {
+        std::lock_guard lock(mutex_);
+        for (const auto& [i, ok] : results) scheduleNextAttempt(channels_[i], now, ok);
+    }
+
     // Outside the lock: a handler may publish over the network or call snapshot().
     for (const auto& [health, detail] : events) {
         if (health.state == ChannelState::Down) {
@@ -126,14 +151,16 @@ void ChannelSupervisor::enterDown(Channel& ch, TimestampNs now) {
     ch.nextAttemptAt = now;
 }
 
-void ChannelSupervisor::attemptReconnect(Channel& ch, TimestampNs now) {
-    ++ch.health.reconnectAttempts;
-    bool ok = false;
+bool ChannelSupervisor::attemptReconnect(IVideoSource& camera, int channel) {
     try {
-        ok = ch.camera->reconnect();
+        return camera.reconnect();
     } catch (const std::exception& e) {
-        LOG_WARN("supervisor", "ch" << ch.health.channel << " reconnect threw: " << e.what());
+        LOG_WARN("supervisor", "ch" << channel << " reconnect threw: " << e.what());
+        return false;
     }
+}
+
+void ChannelSupervisor::scheduleNextAttempt(Channel& ch, TimestampNs now, bool ok) {
     if (ok) {
         // Give frames time to arrive before trying again.
         ch.nextAttemptAt = now + config_.stallTimeoutNs;

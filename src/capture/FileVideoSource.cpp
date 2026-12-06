@@ -39,6 +39,7 @@ FileVideoSource::~FileVideoSource() { stop(); }
 void FileVideoSource::start(IFrameSink& sink) {
     if (running_.exchange(true)) return;
     exited_ = false;
+    ended_.store(false);
     sink_ = &sink;
     // Open here, not on the capture thread: start() returns with the first frame
     // decoded, so every channel is ready before the trigger sends its first pulse.
@@ -63,7 +64,7 @@ bool FileVideoSource::reconnect() {
     std::shared_future<bool> answer;
     {
         std::lock_guard lock(reconnectMutex_);
-        if (!running_.load() || exited_) return false;
+        if (!running_.load() || exited_ || ended_.load()) return false;
         if (!reconnectRequest_) {
             reconnectRequest_.emplace();
             reconnectAnswer_ = reconnectRequest_->get_future().share();
@@ -154,8 +155,15 @@ void FileVideoSource::run() {
                 lost_.fetch_add(1);
                 break;
             case IVideoDevice::WaitResult::Error:
-                LOG_WARN("camera", "ch" << config_.channel << ": decoding " << config_.path << " ended or failed");
                 device_->close();
+                if (!config_.loop) {
+                    // Played once, as configured. Reopening would replay the file from
+                    // the start, so the channel ends here instead of being reconnected.
+                    LOG_INFO("camera", "ch" << config_.channel << ": end of " << config_.path);
+                    ended_.store(true);
+                } else {
+                    LOG_WARN("camera", "ch" << config_.channel << ": decoding " << config_.path << " failed");
+                }
                 break;
             case IVideoDevice::WaitResult::Frame: {
                 VideoFrame frame;

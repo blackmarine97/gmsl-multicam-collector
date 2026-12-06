@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 
+#include <future>
 #include <stdexcept>
+#include <thread>
 #include <vector>
 
 #include "capture/ChannelSupervisor.hpp"
@@ -18,9 +20,14 @@ struct FakeCamera final : IVideoSource {
     void setFrameRate(double) override {}
     bool reconnect() override {
         attemptTimes.push_back(clock->now());
+        if (gate.valid()) {
+            inReconnect.set_value();
+            gate.wait();
+        }
         if (throwOnReconnect) throw std::runtime_error("device gone");
         return reconnectResult;
     }
+    bool finished() const override { return isFinished; }
     CameraStats stats() const override {
         CameraStats s;
         s.lastDeliveryNs = lastDelivery;
@@ -33,7 +40,10 @@ struct FakeCamera final : IVideoSource {
     TimestampNs lastDelivery{0};
     bool reconnectResult{false};
     bool throwOnReconnect{false};
+    bool isFinished{false};
     std::vector<TimestampNs> attemptTimes;
+    std::shared_future<void> gate;  // when set, reconnect() blocks until it is ready
+    std::promise<void> inReconnect;
 };
 
 struct Fixture {
@@ -172,4 +182,41 @@ TEST(ChannelSupervisor, SecondOutageResetsBackoff) {
     ASSERT_GE(f.camera.attemptTimes.size(), 2u);
     EXPECT_EQ(f.camera.attemptTimes[1] - f.camera.attemptTimes[0], ms(200));
     EXPECT_EQ(f.health().stallEvents, 2u);
+}
+
+/// A file that was played to its end (no loop) is finished, not down: the
+/// supervisor must not reconnect it, which would replay the file from the start.
+TEST(ChannelSupervisor, FinishedInputIsNeverReconnected) {
+    Fixture f;
+    f.becomeHealthy();
+    f.camera.isFinished = true;
+    f.run(ms(3000));
+    EXPECT_EQ(f.health().state, ChannelState::Finished);
+    EXPECT_TRUE(f.camera.attemptTimes.empty());
+    EXPECT_EQ(f.health().stallEvents, 0u);
+    ASSERT_FALSE(f.events.empty());
+    EXPECT_EQ(f.events.back(), (std::pair<ChannelState, std::string>{ChannelState::Finished, "input ended"}));
+    EXPECT_STREQ(toString(ChannelState::Finished), "finished");
+}
+
+/// Regression: reconnect() ran under the supervisor's lock, so status, metrics and
+/// MQTT reports (all calling snapshot()) waited for a slow reconnect, up to seconds
+/// per channel for a file source.
+TEST(ChannelSupervisor, SnapshotDoesNotWaitForASlowReconnect) {
+    Fixture f;
+    f.becomeHealthy();
+    std::promise<void> release;
+    f.camera.gate = release.get_future().share();
+    auto inReconnect = f.camera.inReconnect.get_future();
+    f.clock.advance(ms(600));  // past the stall timeout
+    std::thread ticker([&] { f.supervisor->tick(); });
+    ASSERT_EQ(inReconnect.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+
+    auto snap = std::async(std::launch::async, [&] { return f.supervisor->snapshot(); });
+    const bool answered = snap.wait_for(std::chrono::seconds(1)) == std::future_status::ready;
+    release.set_value();
+    ticker.join();
+    ASSERT_TRUE(answered) << "snapshot() blocked behind reconnect()";
+    EXPECT_EQ(snap.get().at(0).state, ChannelState::Down);
+    EXPECT_EQ(f.health().reconnectAttempts, 1u);
 }

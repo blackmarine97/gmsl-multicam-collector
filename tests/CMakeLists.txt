@@ -26,6 +26,7 @@ add_executable(gmsl_unit_tests
     unit/DiskFullTest.cpp
     unit/CsvSensorSourceTest.cpp
     unit/SegmentSchedulerTest.cpp
+    unit/SegmentTimelineTest.cpp
     unit/MqttCodecTest.cpp
     unit/ControlCommandTest.cpp
     unit/RecordingControllerTest.cpp

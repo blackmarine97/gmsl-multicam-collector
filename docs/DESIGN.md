@@ -30,7 +30,7 @@
 | 채널 간 타임스탬프 차이 **≤ 2 ms** | ① 공유 FSYNC 트리거(하드웨어 동기 노출) ② 캡처 시각 기준 그룹핑(`FrameSynchronizer`) ③ 세트마다 skew 측정·판정·기록 ④ 외부 스크립트로 독립 검증 | §5 |
 | libx264 H.264 인코딩 | `IVideoEncoder` ← `X264Encoder`(pimpl). 채널당 인코더 스레드 1개 | §8 |
 | 정해진 간격마다 파일 분할 | `SegmentScheduler`가 세트 단위로 분할 결정 → 모든 채널이 같은 세트에서 분할. 세그먼트마다 인코더를 새로 열어 SPS/PPS/IDR로 시작 | §8 |
-| 온도·습도·가속도 수집 | `ISensorSource` 구현 3종, EDF 스케줄러 1스레드(`SensorSampler`), 비동기 기록(`SensorRecorder`). 영상과 같은 시계 사용 | `sensor/` |
+| 온도·습도·가속도 수집 | `ISensorSource` 구현 3종, EDF 스케줄러 1스레드(`SensorSampler`), 비동기 기록(`SensorRecorder`). 영상과 같은 시계 사용. 센서 파일은 영상 세그먼트 경계(`SegmentTimeline`)에서 나뉘어 같은 번호를 가짐 | `sensor/` |
 | 영상 입력 (`IVideoSource`) | 시뮬레이터, V4L2, 녹화 파일(`FileVideoSource`), 웹캠(`WebcamVideoSource`), 네트워크 스트림(`NetworkStreamVideoSource`). 파일·웹캠·네트워크는 ffmpeg 자식 프로세스로 디코딩 | §16 |
 | 센서 입력 (`ISensorSource`) | 시뮬레이터, CSV 재생(`CsvSensorSource`) | §16 |
 | HTTP POST 상태 보고 | `StatusReporter` → `IHttpClient`(libcurl, 없으면 cpp-httplib). 주기 보고 + 즉시 보고 + 지수 백오프 | §9, §16 |
@@ -656,7 +656,7 @@ SOLID를 목표로 삼지는 않았습니다. 인터페이스는 **테스트 대
 | `SimulatedGmslCamera` | `DeviceCamera` + `V4l2Device` (구현됨, `video.backend: v4l2`. 실제 장치 미검증, §15.6) | 설정만 변경 |
 | `FsyncTriggerGenerator` | deserializer FSYNC 레지스터 설정(I2C). 펄스는 하드웨어가 생성하므로 V4L2 경로는 트리거를 쓰지 않습니다. 레지스터 설정 자체는 미구현 | deserializer 드라이버 |
 | 트리거 history 8 | V4L2 버퍼 큐 깊이(`VIDIOC_REQBUFS`) | — |
-| `SteadyClock` | 그대로 (V4L2와 같은 CLOCK_MONOTONIC) | 없음 |
+| `SteadyClock` | 그대로 (V4L2와 같은 CLOCK_MONOTONIC). 다른 시계를 쓰는 드라이버는 `DeviceCamera`가 도착 시각으로 대신함(DEVLOG §15.3) | 없음 |
 | `X264Encoder` | Jetson이면 NVENC (`IVideoEncoder` 구현) | 새 클래스 |
 | `Simulated*Sensor` | I2C/SPI 드라이버 (`ISensorSource` 구현) | 새 클래스 |
 

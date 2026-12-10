@@ -43,6 +43,12 @@ public:
     void setFrameRate(double) override {}
     bool reconnect() override;
     CameraStats stats() const override;
+    /// True while frames carry their arrival time because the driver's timestamps
+    /// are on another clock. Reset when the device is reopened.
+    bool usesArrivalTimestamps() const { return arrivalTimestamps_.load(); }
+
+    /// A driver timestamp further ahead of this host's clock than this is on another clock.
+    static constexpr TimestampNs kFutureTolerance = 10 * kNsPerMs;
 
 private:
     void run();
@@ -71,6 +77,7 @@ private:
     std::atomic<TimestampNs> lastDelivery_{0};
     std::uint32_t lastSequence_{0};
     bool hasSequence_{false};
+    std::atomic<bool> arrivalTimestamps_{false};  // written by the capture thread only
 };
 
 }  // namespace gmsl

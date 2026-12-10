@@ -31,7 +31,7 @@ gmsl_module(gmsl_codec
     DEPS gmsl_core gmsl_x264)
 
 gmsl_module(gmsl_storage
-    SOURCES storage/SegmentScheduler.cpp storage/SegmentManifest.cpp storage/SegmentFileWriter.cpp storage/Mp4SegmentFileWriter.cpp storage/SegmentRetention.cpp
+    SOURCES storage/SegmentScheduler.cpp storage/SegmentTimeline.cpp storage/SegmentManifest.cpp storage/SegmentFileWriter.cpp storage/Mp4SegmentFileWriter.cpp storage/SegmentRetention.cpp
             storage/RunDirectory.cpp storage/RecentSegments.cpp storage/AsyncSegmentWriter.cpp
             storage/ChannelRecorder.cpp storage/RecordingDispatcher.cpp
     DEPS gmsl_core gmsl_sync)

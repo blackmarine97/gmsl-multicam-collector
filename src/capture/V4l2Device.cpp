@@ -121,16 +121,14 @@ IVideoDevice::WaitResult V4l2Device::next(DeviceBuffer& out, int timeoutMs) {
     if (xioctl(fd_, VIDIOC_DQBUF, &buf) != 0) return errno == EAGAIN ? WaitResult::Timeout : WaitResult::Error;
     if (buf.index >= buffers_.size()) return WaitResult::Error;
 
-    if ((buf.flags & V4L2_BUF_FLAG_TIMESTAMP_MASK) != V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC && !warnedClock_) {
-        warnedClock_ = true;
-        LOG_WARN("v4l2", config_.path << ": driver timestamps are not CLOCK_MONOTONIC; channel sync cannot be trusted");
-    }
     if (buf.flags & V4L2_BUF_FLAG_ERROR) LOG_DEBUG("v4l2", config_.path << ": buffer flagged with a transfer error");
 
     out.data = static_cast<const std::uint8_t*>(buffers_[buf.index].start);
     out.bytes = buf.bytesused;
     out.stride = stride_;
     out.timestampNs = static_cast<TimestampNs>(buf.timestamp.tv_sec) * kNsPerSec + static_cast<TimestampNs>(buf.timestamp.tv_usec) * kNsPerUs;
+    // DeviceCamera falls back to arrival time for another clock (it would stall the sync).
+    out.monotonicClock = (buf.flags & V4L2_BUF_FLAG_TIMESTAMP_MASK) == V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC;
     out.sequence = buf.sequence;
     out.index = static_cast<int>(buf.index);
     return WaitResult::Frame;

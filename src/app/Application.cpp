@@ -135,6 +135,7 @@ void Application::build() {
 
     // --- encode + storage ----------------------------------------------------
     scheduler_ = std::make_unique<SegmentScheduler>(static_cast<TimestampNs>(v.segmentSeconds * 1e9));
+    timeline_ = std::make_unique<SegmentTimeline>();
     manifest_ = std::make_shared<SegmentManifest>(out / "segments.csv");
     // Enough for the last few segments of every channel; segments.csv has them all.
     recentSegments_ = std::make_unique<RecentSegments>(channels * 8);
@@ -160,7 +161,7 @@ void Application::build() {
             std::make_unique<ChannelRecorder>(ch, encoderFactory.create(), enc, makeWriter(), v.encoderQueue));
         recorderPtrs.push_back(recorders_.back().get());
     }
-    dispatcher_ = std::make_unique<RecordingDispatcher>(recorderPtrs, *scheduler_);
+    dispatcher_ = std::make_unique<RecordingDispatcher>(recorderPtrs, *scheduler_, timeline_.get());
 
     // --- sync ----------------------------------------------------------------
     syncStage_ = std::make_unique<SyncStage>(config_.syncConfig(), clock_, v.captureQueue);
@@ -193,7 +194,7 @@ void Application::build() {
             sensorSampler_->addSensor(
                 std::make_unique<SimulatedAccelerometer>("imu0", sc.accelerometerHz, sim.seed + 103));
         }
-        sensorRecorder_ = std::make_unique<SensorRecorder>(out, scheduler_->duration(), 4096);
+        sensorRecorder_ = std::make_unique<SensorRecorder>(out, *timeline_, 4096);
         sensorSampler_->addSink(*sensorRecorder_);
         sensorSampler_->addSink(*sensorCache_);
     }
@@ -337,6 +338,7 @@ void Application::stop() {
     if (trigger_) trigger_->stop();
     for (auto& c : cameras_) c->stop();
     syncStage_->stop();
+    timeline_->close();  // no more video: queued sensor samples need not wait for it
     for (auto& r : recorders_) r->stop();
     if (sensorSampler_) sensorSampler_->stop();
     if (sensorRecorder_) sensorRecorder_->stop();

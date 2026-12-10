@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <thread>
@@ -147,6 +148,34 @@ TEST(SegmentRetention, PreviousRunsAreDeletedFirstAndCountTowardsTheLimit) {
     EXPECT_FALSE(fs::exists(old.root)) << "a run without video is removed completely";
     EXPECT_TRUE(f.exists("ch0/ch0_seg0.h264"));
     EXPECT_EQ(r.stats().retainedBytes, 800u);
+}
+
+/// Regression: sensor files were chosen by modification time ("older than the oldest
+/// remaining video"). A sensor file is last written just before its video segment
+/// closes, so the sensor data of the oldest REMAINING segment was deleted too.
+TEST(SegmentRetention, SensorFilesGoWithTheirSegmentNumber) {
+    Fixture f("gmsl_retention_sensors");
+    fs::create_directories(f.root / "sensors");
+    for (const char* name : {"temp0_seg000000.csv", "imu0_seg000000.csv", "temp0_seg000001.csv",
+                             "imu0_seg000001.csv", "temp0_seg000002.csv", "notes.txt", "temp0_segX.csv"})
+        std::ofstream(f.root / "sensors" / name) << "x";
+
+    SegmentRetention r(f.root, {1000, 0});
+    r.onSegmentClosed(f.segment(0, 0, 400));
+    r.onSegmentClosed(f.segment(0, 1, 400));
+    // Sensor file 1 was last written a moment before video segment 1 closed.
+    const auto videoClosed = fs::last_write_time(f.root / "ch0/ch0_seg1.h264");
+    fs::last_write_time(f.root / "sensors/temp0_seg000001.csv", videoClosed - std::chrono::milliseconds(20));
+    r.onSegmentClosed(f.segment(0, 2, 400));  // 1200 > 1000: segment 0 goes
+
+    EXPECT_FALSE(f.exists("sensors/temp0_seg000000.csv"));
+    EXPECT_FALSE(f.exists("sensors/imu0_seg000000.csv"));
+    EXPECT_TRUE(f.exists("sensors/temp0_seg000001.csv")) << "belongs to a segment that is kept";
+    EXPECT_TRUE(f.exists("sensors/imu0_seg000001.csv"));
+    EXPECT_TRUE(f.exists("sensors/temp0_seg000002.csv"));
+    EXPECT_TRUE(f.exists("sensors/notes.txt")) << "only <id>_seg<N>.csv files are touched";
+    EXPECT_TRUE(f.exists("sensors/temp0_segX.csv"));
+    EXPECT_EQ(SegmentRetention::removeSensorFilesUpTo(f.root, 1), 2u);
 }
 
 TEST(SegmentRetention, PreviousRunManifestCannotPointOutsideItsRun) {

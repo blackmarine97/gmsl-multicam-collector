@@ -59,12 +59,13 @@ struct Fixture {
         camera = std::make_unique<DeviceCamera>(DeviceCameraConfig{3, 4, 2, PixelFormat::Uyvy}, std::make_unique<FakeDevice>(device),
                                                 clock, FrameBufferPool::create(VideoFrame::i420Size(4, 2), 2, 8));
     }
-    void queue(std::uint32_t sequence, TimestampNs ts, std::size_t bytes = 16) {
+    void queue(std::uint32_t sequence, TimestampNs ts, std::size_t bytes = 16, bool monotonic = true) {
         DeviceBuffer b;
         b.bytes = bytes;
         b.stride = 8;
         b.sequence = sequence;
         b.timestampNs = ts;
+        b.monotonicClock = monotonic;
         std::lock_guard lock(device->m);
         device->frames.push_back(b);
     }
@@ -88,6 +89,55 @@ TEST(DeviceCamera, DeliversConvertedFramesWithDriverTimestamps) {
     EXPECT_EQ(frame.buffer->size(), VideoFrame::i420Size(4, 2));
     EXPECT_EQ(f.device->released.load(), 1) << "buffer goes back to the driver";
     EXPECT_GT(f.camera->stats().lastDeliveryNs, 0);
+}
+
+/// Regression: a driver on another clock (wall time is decades "ahead" of the
+/// monotonic clock) made the sync wait for missing frames forever: its timeout
+/// compares capture times with the monotonic clock. Such frames now carry their
+/// arrival time.
+TEST(DeviceCamera, TimestampsAheadOfTheHostClockFallBackToArrivalTime) {
+    Fixture f;
+    const TimestampNs wallClock = 1'700'000'000LL * kNsPerSec;
+    f.queue(1, wallClock);
+    f.queue(2, wallClock + 33 * kNsPerMs);
+    const TimestampNs before = f.clock.now();
+    f.camera->start(f.sink);
+    ASSERT_TRUE(f.waitFor(2));
+    const TimestampNs after = f.clock.now();
+    f.camera->stop();
+    EXPECT_TRUE(f.camera->usesArrivalTimestamps());
+    std::lock_guard lock(f.sink.m);
+    for (const auto& frame : f.sink.frames) {
+        EXPECT_GE(frame.captureTsNs, before);
+        EXPECT_LE(frame.captureTsNs, after);
+    }
+}
+
+TEST(DeviceCamera, DriverReportingAnotherClockFallsBackToArrivalTime) {
+    Fixture f;
+    f.queue(1, 5'000'000, 16, /*monotonic*/ false);
+    const TimestampNs before = f.clock.now();
+    f.camera->start(f.sink);
+    ASSERT_TRUE(f.waitFor(1));
+    f.camera->stop();
+    EXPECT_TRUE(f.camera->usesArrivalTimestamps());
+    std::lock_guard lock(f.sink.m);
+    EXPECT_GE(f.sink.frames.at(0).captureTsNs, before);
+}
+
+TEST(DeviceCamera, ReopenedDeviceGetsItsDriverTimestampsBack) {
+    Fixture f;
+    f.queue(1, 1'700'000'000LL * kNsPerSec);
+    f.camera->start(f.sink);
+    ASSERT_TRUE(f.waitFor(1));
+    ASSERT_TRUE(f.camera->usesArrivalTimestamps());
+    ASSERT_TRUE(f.camera->reconnect());
+    EXPECT_FALSE(f.camera->usesArrivalTimestamps());
+    f.queue(1, 7'000'000);
+    ASSERT_TRUE(f.waitFor(2));
+    f.camera->stop();
+    std::lock_guard lock(f.sink.m);
+    EXPECT_EQ(f.sink.frames.at(1).captureTsNs, 7'000'000) << "a well-behaved device is trusted again";
 }
 
 TEST(DeviceCamera, SequenceGapsCountAsLostFrames) {

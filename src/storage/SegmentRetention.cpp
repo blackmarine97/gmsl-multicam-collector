@@ -72,21 +72,34 @@ void SegmentRetention::deleteOldest() {
                                              << root.filename().string());
     segments_.erase(oldest);
 
-    if (segments_.empty()) return;
-    const auto& next = *segments_.begin();
+    // Sensor files carry the video's segment numbers; those up to this index cover
+    // only deleted video time. (Choosing by modification time removed files that
+    // were still needed: a sensor file is last written before its video segment
+    // closes.)
+    removeSensorFilesUpTo(root, key.index);
+
+    // Logs and sensor data of a run without video would otherwise pile up without limit.
+    if (isPrevious && (segments_.empty() || segments_.begin()->first.run != key.run)) {
+        std::error_code ec;
+        std::filesystem::remove_all(root, ec);
+    }
+}
+
+std::size_t SegmentRetention::removeSensorFilesUpTo(const std::filesystem::path& root, std::uint64_t index) {
+    std::size_t removed = 0;
     std::error_code ec;
-    if (next.first.run != key.run) {
-        // Logs and sensor data of a run without video would otherwise pile up without limit.
-        if (isPrevious) std::filesystem::remove_all(root, ec);
-        return;
-    }
-    // Sensor files older than the oldest remaining video no longer belong to anything.
-    const auto cutoff = std::filesystem::last_write_time(root / next.second.front().file, ec);
-    if (ec) return;
     for (const auto& item : std::filesystem::directory_iterator(root / "sensors", ec)) {
-        std::error_code itemEc;
-        if (item.last_write_time(itemEc) < cutoff && !itemEc) std::filesystem::remove(item.path(), itemEc);
+        // <id>_seg<digits>.csv; anything else is left alone.
+        const std::string name = item.path().filename().string();
+        const auto seg = name.rfind("_seg");
+        if (seg == std::string::npos || item.path().extension() != ".csv") continue;
+        const std::string digits = name.substr(seg + 4, name.size() - seg - 4 - 4);
+        if (digits.empty() || digits.size() > 18 || digits.find_first_not_of("0123456789") != std::string::npos) continue;
+        if (std::stoull(digits) > index) continue;
+        std::error_code removeEc;
+        if (std::filesystem::remove(item.path(), removeEc)) ++removed;
     }
+    return removed;
 }
 
 RetentionStats SegmentRetention::stats() const {

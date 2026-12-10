@@ -4,8 +4,9 @@
 
 namespace gmsl {
 
-RecordingDispatcher::RecordingDispatcher(std::vector<ChannelRecorder*> recorders, SegmentScheduler& scheduler)
-    : recorders_(std::move(recorders)), scheduler_(scheduler) {}
+RecordingDispatcher::RecordingDispatcher(std::vector<ChannelRecorder*> recorders, SegmentScheduler& scheduler,
+                                         SegmentTimeline* timeline)
+    : recorders_(std::move(recorders)), scheduler_(scheduler), timeline_(timeline) {}
 
 void RecordingDispatcher::onSyncedSet(const SyncedFrameSet& set) {
     if (!recordingRequested_.load()) {
@@ -15,6 +16,7 @@ void RecordingDispatcher::onSyncedSet(const SyncedFrameSet& set) {
             recordingActive_ = false;
             LOG_INFO("recording", "stopped at set " << set.setId);
         }
+        if (timeline_) timeline_->advance(set.referenceTsNs);
         return;
     }
     if (!recordingActive_) {
@@ -23,8 +25,11 @@ void RecordingDispatcher::onSyncedSet(const SyncedFrameSet& set) {
     }
 
     const auto assignment = scheduler_.assign(set.referenceTsNs);
-    if (assignment.startsNewSegment)
+    if (assignment.startsNewSegment) {
         LOG_INFO("recording", "segment " << assignment.index << " starts at set " << set.setId);
+        if (timeline_) timeline_->segmentStarted(assignment.index, assignment.segmentStartNs);
+    }
+    if (timeline_) timeline_->advance(set.referenceTsNs);
 
     const bool forceKey = keyframeRequested_.exchange(false);
     for (std::size_t ch = 0; ch < set.frames.size() && ch < recorders_.size(); ++ch) {

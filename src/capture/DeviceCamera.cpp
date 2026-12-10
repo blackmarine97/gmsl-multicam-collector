@@ -54,6 +54,7 @@ bool DeviceCamera::reconnect() {
 void DeviceCamera::openDevice() {
     device_->close();
     hasSequence_ = false;
+    arrivalTimestamps_.store(false);  // a reopened (possibly different) device gets a fresh look
     device_->open();
 }
 
@@ -116,10 +117,23 @@ void DeviceCamera::deliver(const DeviceBuffer& buffer) {
         lost_.fetch_add(1);
         return;
     }
+    // Sync compares capture times with this host's monotonic clock to give up on
+    // missing frames. A driver on another clock (e.g. wall time, far "in the future")
+    // would make that wait endless and the sync queues grow, so such a device is
+    // timed by arrival instead: approximate (transfer jitter), but it keeps running.
+    const TimestampNs received = clock_.now();
+    if (!arrivalTimestamps_.load() &&
+        (!buffer.monotonicClock || buffer.timestampNs > received + kFutureTolerance)) {
+        arrivalTimestamps_.store(true);
+        LOG_WARN("camera", "ch" << config_.channel << ": driver timestamps are not on this host's monotonic clock ("
+                                << (buffer.monotonicClock ? "ahead of it" : "driver reports another clock")
+                                << "); using arrival time, so channel sync is only approximate");
+    }
+
     VideoFrame frame;
     frame.channel = config_.channel;
     frame.sequence = buffer.sequence;
-    frame.captureTsNs = buffer.timestampNs;
+    frame.captureTsNs = arrivalTimestamps_.load() ? received : buffer.timestampNs;
     frame.width = config_.width;
     frame.height = config_.height;
     frame.buffer = pool_->acquire();

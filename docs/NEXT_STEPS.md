@@ -35,13 +35,10 @@
 
 ### 전체 코드 점검에서 남긴 문제 (DEVLOG §14)
 
-우선순위가 높은 것은 모두 고쳤습니다. 아래는 중간·낮음으로 판단해 남긴 것입니다.
+우선순위가 높은 것과 중간인 것은 모두 고쳤습니다(중간 3개는 DEVLOG §15: 센서 파일을 영상 세그먼트 경계와 번호에 맞춤, 보관 정리가 센서 파일을 번호로 지움, 다른 시계를 쓰는 V4L2 드라이버는 도착 시각 사용). 아래는 낮음으로 판단해 남긴 것입니다.
 
 | 우선순위 | 위치 | 문제 |
 |---|---|---|
-| 중간 | `src/storage/SegmentRetention.cpp` (`deleteOldest`) | 센서 파일을 지울 기준이 남은 가장 오래된 영상 파일의 mtime(닫힌 시각)이라, 남겨야 할 센서 파일이나 아직 쓰는 중인 센서 파일까지 지울 수 있음. 아래 항목과 함께 고치는 것이 맞음 |
-| 중간 | `src/sensor/SensorRecorder.cpp` | 센서마다 자기 첫 샘플 기준으로 세그먼트를 나눔. 영상의 `SegmentScheduler` 경계를 쓰지 않아 오래 녹화하면 번호가 밀림 |
-| 중간 | `src/sync/FrameSynchronizer.cpp`, `src/capture/V4l2Device.cpp` | V4L2 드라이버 타임스탬프가 단조 시계가 아니면 부분 세트 시간 제한이 영영 지나지 않아 대기열이 커짐(실제 카메라에서만) |
 | 낮음 | `src/app/AppConfig.cpp` vs `src/app/RecordingController.cpp` | 시작 설정과 원격 명령의 허용 범위가 다름(segmentSeconds 0.5 vs 1, bitrate 1,000,000 vs 50,000) |
 | 낮음 | `src/app/AppConfig.cpp` | `int` 설정에 아주 큰 정수를 넣으면 잘려서 통과(`4294967396` → 100) |
 | 낮음 | `src/core/PeriodicTask.cpp` | 주기가 "간격 + 작업 시간"이라 조금씩 밀림 |
@@ -59,7 +56,7 @@
 ### 테스트
 
 ```bash
-(cd build && ctest -j8 --output-on-failure)          # C++ 201개
+(cd build && ctest -j8 --output-on-failure)          # C++ 213개
 (cd server && python3 -m unittest -q test_status_server)  # Python 25개
 (cd scripts && python3 -m unittest -q test_verify_tools)   # 분석 도구 6개
 python3 scripts/smoke_test.py                        # 39개

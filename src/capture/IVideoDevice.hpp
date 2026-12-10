@@ -13,7 +13,8 @@ struct DeviceBuffer {
     const std::uint8_t* data{nullptr};
     std::size_t bytes{0};
     std::size_t stride{0};
-    TimestampNs timestampNs{0};  // driver timestamp on CLOCK_MONOTONIC
+    TimestampNs timestampNs{0};  // driver timestamp, normally on CLOCK_MONOTONIC
+    bool monotonicClock{true};   // false: the driver says timestampNs uses another clock
     std::uint32_t sequence{0};   // driver frame counter; a gap means frames were lost
     int index{0};
 };

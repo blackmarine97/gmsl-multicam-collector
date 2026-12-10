@@ -42,8 +42,7 @@ std::string RecordingController::setFrameRate(double fps) {
 std::string RecordingController::setSegmentDuration(double seconds) {
     if (!std::isfinite(seconds) || seconds < 1.0 || seconds > 3600.0) return "seconds must be within [1, 3600]";
     const TimestampNs ns = static_cast<TimestampNs>(seconds * static_cast<double>(kNsPerSec));
-    targets_.scheduler->setDuration(ns);
-    if (targets_.sensorRecorder) targets_.sensorRecorder->setSegmentDuration(ns);
+    targets_.scheduler->setDuration(ns);  // sensor files follow the video segments
     LOG_INFO("control", "segment duration set to " << seconds << " s");
     return {};
 }

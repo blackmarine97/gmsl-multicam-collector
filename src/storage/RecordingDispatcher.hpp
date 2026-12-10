@@ -5,16 +5,19 @@
 
 #include "storage/ChannelRecorder.hpp"
 #include "storage/SegmentScheduler.hpp"
+#include "storage/SegmentTimeline.hpp"
 #include "sync/SyncStage.hpp"
 
 namespace gmsl {
 
 /// Bridges the sync stage to the per-channel recorders: decides recording
 /// on/off, segment index and forced keyframes once per set, then fans the
-/// set's frames out to each channel's queue.
+/// set's frames out to each channel's queue. Segment starts also go to the
+/// optional timeline, which sensor recording follows.
 class RecordingDispatcher final : public ISyncedSetListener {
 public:
-    RecordingDispatcher(std::vector<ChannelRecorder*> recorders, SegmentScheduler& scheduler);
+    RecordingDispatcher(std::vector<ChannelRecorder*> recorders, SegmentScheduler& scheduler,
+                        SegmentTimeline* timeline = nullptr);
 
     void onSyncedSet(const SyncedFrameSet& set) override;
 
@@ -26,6 +29,7 @@ public:
 private:
     std::vector<ChannelRecorder*> recorders_;
     SegmentScheduler& scheduler_;
+    SegmentTimeline* timeline_;
     std::atomic<bool> recordingRequested_{true};
     std::atomic<bool> keyframeRequested_{false};
     bool recordingActive_{false};  // sync-thread only

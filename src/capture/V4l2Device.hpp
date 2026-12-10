@@ -46,7 +46,6 @@ private:
     int fd_{-1};
     std::size_t stride_{0};
     std::vector<Mapping> buffers_;
-    bool warnedClock_{false};
 };
 
 }  // namespace gmsl

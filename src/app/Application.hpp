@@ -90,6 +90,7 @@ private:
     std::unique_ptr<IFaultControl> faults_;
 
     std::unique_ptr<SegmentScheduler> scheduler_;
+    std::unique_ptr<SegmentTimeline> timeline_;  // outlives the dispatcher and the sensor recorder
     std::unique_ptr<SegmentRetention> retention_;      // declared before the manifest that calls it
     std::unique_ptr<RecentSegments> recentSegments_;  // likewise
     std::shared_ptr<SegmentManifest> manifest_;

@@ -75,26 +75,103 @@ TEST(SensorSampler, PollsEachSensorAtItsOwnRate) {
     EXPECT_LE(sink.counts["slow"], 7);
 }
 
-TEST(SensorRecorder, WritesCsvWithHeaderAndRotates) {
+namespace {
+int countRows(const std::filesystem::path& file) {
+    std::ifstream in(file);
+    int rows = -1;  // header
+    for (std::string line; std::getline(in, line);) ++rows;
+    return rows;
+}
+
+/// Video that has already recorded past everything the test samples.
+struct VideoAhead {
+    SegmentTimeline timeline;
+    explicit VideoAhead(std::initializer_list<std::pair<std::uint64_t, TimestampNs>> starts) {
+        for (const auto& [index, start] : starts) timeline.segmentStarted(index, start);
+        timeline.advance(3600 * kNsPerSec);
+    }
+};
+}  // namespace
+
+TEST(SensorRecorder, WritesCsvWithHeaderAndFollowsVideoSegments) {
     const auto dir = std::filesystem::temp_directory_path() / "gmsl_sensor_recorder_test";
     std::filesystem::remove_all(dir);
+    VideoAhead video{{0, 0}, {1, kNsPerSec}, {2, 2 * kNsPerSec}};
     {
-        SensorRecorder rec(dir, kNsPerSec, 512);  // fits the burst: no DropOldest
+        SensorRecorder rec(dir, video.timeline, 512);  // fits the burst: no DropOldest
         rec.start();
         SimulatedAccelerometer imu("imu0", 100.0, 1);
         for (int i = 0; i < 250; ++i) rec.onSample(imu.read(i * 10 * kNsPerMs));  // 2.5 s of data
         rec.stop();
         EXPECT_EQ(rec.samplesWritten(), 250u);
     }
-    EXPECT_TRUE(std::filesystem::exists(dir / "sensors/imu0_seg000000.csv"));
-    EXPECT_TRUE(std::filesystem::exists(dir / "sensors/imu0_seg000002.csv"));
     std::ifstream in(dir / "sensors/imu0_seg000000.csv");
     std::string header;
     std::getline(in, header);
     EXPECT_EQ(header, "timestamp_ns,x_m/s^2,y_m/s^2,z_m/s^2");
-    int rows = 0;
-    for (std::string line; std::getline(in, line);) ++rows;
-    EXPECT_EQ(rows, 100);
+    EXPECT_EQ(countRows(dir / "sensors/imu0_seg000000.csv"), 100);
+    EXPECT_EQ(countRows(dir / "sensors/imu0_seg000002.csv"), 50);
+    std::filesystem::remove_all(dir);
+}
+
+/// Regression: sensors split by their own clock, from their own first sample. Video
+/// segments start at the first set at or past the boundary, a little later each
+/// time, so over a long recording sensor file N drifted away from video segment N.
+TEST(SensorRecorder, SplitsWhereTheVideoSplitsEvenWhenItDrifts) {
+    const auto dir = std::filesystem::temp_directory_path() / "gmsl_sensor_drift_test";
+    std::filesystem::remove_all(dir);
+    // 1 s segments that each start 50 ms late; the sensor starts 300 ms before the video.
+    VideoAhead video{{0, 300 * kNsPerMs}, {1, 1350 * kNsPerMs}, {2, 2400 * kNsPerMs}, {3, 3450 * kNsPerMs}};
+    {
+        SensorRecorder rec(dir, video.timeline, 1024);
+        rec.start();
+        SimulatedAccelerometer imu("imu0", 100.0, 1);
+        for (int i = 0; i < 400; ++i) rec.onSample(imu.read(i * 10 * kNsPerMs));  // 0 .. 3.99 s
+        rec.stop();
+    }
+    EXPECT_EQ(countRows(dir / "sensors/imu0_seg000000.csv"), 135) << "0..1.34 s: before the video, then segment 0";
+    EXPECT_EQ(countRows(dir / "sensors/imu0_seg000001.csv"), 105) << "1.35..2.39 s";
+    EXPECT_EQ(countRows(dir / "sensors/imu0_seg000002.csv"), 105) << "2.40..3.44 s";
+    EXPECT_EQ(countRows(dir / "sensors/imu0_seg000003.csv"), 55);
+    std::filesystem::remove_all(dir);
+}
+
+TEST(SensorRecorder, WaitsForTheVideoToReachTheSample) {
+    const auto dir = std::filesystem::temp_directory_path() / "gmsl_sensor_wait_test";
+    std::filesystem::remove_all(dir);
+    SegmentTimeline timeline;
+    timeline.segmentStarted(0, 0);
+    timeline.advance(900 * kNsPerMs);
+    {
+        SensorRecorder rec(dir, timeline, 64);
+        rec.start();
+        SimulatedTemperatureSensor temp("temp0", 1.0, 1);
+        rec.onSample(temp.read(1100 * kNsPerMs));  // the video has not decided yet where 1.1 s goes
+        std::this_thread::sleep_for(50ms);
+        timeline.segmentStarted(1, 1000 * kNsPerMs);  // a segment started at 1.0 s
+        timeline.advance(1200 * kNsPerMs);
+        rec.stop();
+    }
+    EXPECT_FALSE(std::filesystem::exists(dir / "sensors/temp0_seg000000.csv"));
+    EXPECT_EQ(countRows(dir / "sensors/temp0_seg000001.csv"), 1);
+    std::filesystem::remove_all(dir);
+}
+
+TEST(SensorRecorder, StalledVideoCostsOneWaitNotOnePerSample) {
+    const auto dir = std::filesystem::temp_directory_path() / "gmsl_sensor_stall_test";
+    std::filesystem::remove_all(dir);
+    SegmentTimeline timeline;  // no camera ever delivers
+    const auto begin = std::chrono::steady_clock::now();
+    {
+        SensorRecorder rec(dir, timeline, 512);
+        rec.start();
+        SimulatedAccelerometer imu("imu0", 100.0, 1);
+        for (int i = 0; i < 100; ++i) rec.onSample(imu.read(i * 10 * kNsPerMs));
+        rec.stop();
+        EXPECT_EQ(rec.samplesWritten(), 100u);
+    }
+    EXPECT_LT(std::chrono::steady_clock::now() - begin, 5 * SensorRecorder::kVideoWait);
+    EXPECT_EQ(countRows(dir / "sensors/imu0_seg000000.csv"), 100) << "the index the video will use first";
     std::filesystem::remove_all(dir);
 }
 
@@ -102,18 +179,22 @@ TEST(SensorRecorder, WritesCsvWithHeaderAndRotates) {
 TEST(SensorRecorder, FollowsRecordingStateAndNeverReusesAnIndex) {
     const auto dir = std::filesystem::temp_directory_path() / "gmsl_sensor_toggle_test";
     std::filesystem::remove_all(dir);
-    SensorRecorder rec(dir, 3600 * kNsPerSec, 512);
+    SegmentTimeline timeline;
+    timeline.segmentStarted(0, 0);
+    timeline.advance(3600 * kNsPerSec);
+    SensorRecorder rec(dir, timeline, 512);
     rec.start();
     SimulatedAccelerometer imu("imu0", 100.0, 1);
     for (int i = 0; i < 10; ++i) rec.onSample(imu.read(i * 10 * kNsPerMs));
     rec.setRecording(false);
     for (int i = 10; i < 20; ++i) rec.onSample(imu.read(i * 10 * kNsPerMs));  // discarded
     rec.setRecording(true);
+    timeline.segmentStarted(1, 210 * kNsPerMs);  // the video's restart
     for (int i = 20; i < 25; ++i) rec.onSample(imu.read(i * 10 * kNsPerMs));
     rec.stop();
     EXPECT_EQ(rec.samplesWritten(), 15u);
-    EXPECT_TRUE(std::filesystem::exists(dir / "sensors/imu0_seg000000.csv"));
-    EXPECT_TRUE(std::filesystem::exists(dir / "sensors/imu0_seg000001.csv"));
+    EXPECT_EQ(countRows(dir / "sensors/imu0_seg000000.csv"), 10);
+    EXPECT_EQ(countRows(dir / "sensors/imu0_seg000001.csv"), 5) << "200 ms is before the restart's first set: joins it";
     std::filesystem::remove_all(dir);
 }
 
@@ -124,7 +205,8 @@ TEST(SensorRecorder, NoSampleLandsAfterRecordingStops) {
     const auto dir = std::filesystem::temp_directory_path() / "gmsl_sensor_stop_race_test";
     for (int trial = 0; trial < 50; ++trial) {
         std::filesystem::remove_all(dir);
-        SensorRecorder rec(dir, 3600 * kNsPerSec, 100000);
+        VideoAhead video{{0, 0}};
+        SensorRecorder rec(dir, video.timeline, 100000);
         rec.start();
         SimulatedAccelerometer imu("imu0", 100.0, 1);
         std::atomic<bool> go{true};

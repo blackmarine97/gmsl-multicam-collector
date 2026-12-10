@@ -35,15 +35,7 @@
 
 ### 전체 코드 점검에서 남긴 문제 (DEVLOG §14)
 
-우선순위가 높은 것과 중간인 것은 모두 고쳤습니다(중간 3개는 DEVLOG §15: 센서 파일을 영상 세그먼트 경계와 번호에 맞춤, 보관 정리가 센서 파일을 번호로 지움, 다른 시계를 쓰는 V4L2 드라이버는 도착 시각 사용). 아래는 낮음으로 판단해 남긴 것입니다.
-
-| 우선순위 | 위치 | 문제 |
-|---|---|---|
-| 낮음 | `src/app/AppConfig.cpp` vs `src/app/RecordingController.cpp` | 시작 설정과 원격 명령의 허용 범위가 다름(segmentSeconds 0.5 vs 1, bitrate 1,000,000 vs 50,000) |
-| 낮음 | `src/app/AppConfig.cpp` | `int` 설정에 아주 큰 정수를 넣으면 잘려서 통과(`4294967396` → 100) |
-| 낮음 | `src/core/PeriodicTask.cpp` | 주기가 "간격 + 작업 시간"이라 조금씩 밀림 |
-| 낮음 | 입력 스레드들 | 캡처 스레드에서 예외(예: 메모리 부족)가 나면 `std::terminate` |
-| 낮음 | `src/sensor/SensorRecorder.cpp` | 큐가 넘치면(DropOldest) 녹화 중지 표시가 버려질 수 있음 |
+남은 문제는 없습니다. 중간 우선순위 3개는 DEVLOG §15(센서 파일을 영상 세그먼트 경계와 번호에 맞춤, 보관 정리가 센서 파일을 번호로 지움, 다른 시계를 쓰는 V4L2 드라이버는 도착 시각 사용), 낮음 5개는 DEVLOG §16(설정·명령 허용 범위 통일, 큰 정수 설정 거절, 주기 작업 밀림, 캡처 스레드 예외, 녹화 중지 표시 유실)에서 고쳤습니다.
 
 ## 2. 개발 환경
 
@@ -56,7 +48,7 @@
 ### 테스트
 
 ```bash
-(cd build && ctest -j8 --output-on-failure)          # C++ 213개
+(cd build && ctest -j8 --output-on-failure)          # C++ 221개
 (cd server && python3 -m unittest -q test_status_server)  # Python 25개
 (cd scripts && python3 -m unittest -q test_verify_tools)   # 분석 도구 6개
 python3 scripts/smoke_test.py                        # 39개

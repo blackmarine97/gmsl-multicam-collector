@@ -78,6 +78,7 @@ private:
     std::uint32_t lastSequence_{0};
     bool hasSequence_{false};
     std::atomic<bool> arrivalTimestamps_{false};  // written by the capture thread only
+    std::uint64_t captureErrors_{0};              // capture thread only
 };
 
 }  // namespace gmsl

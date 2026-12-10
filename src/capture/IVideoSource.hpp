@@ -8,7 +8,7 @@ namespace gmsl {
 
 struct CameraStats {
     std::uint64_t framesDelivered{0};
-    std::uint64_t framesLost{0};      // link/CRC errors: frame never reached the host
+    std::uint64_t framesLost{0};      // link/CRC errors, or an error while handling the frame on the host
     std::uint64_t triggersMissed{0};  // camera was still busy when the next pulse came
     TimestampNs lastDeliveryNs{0};    // when the last frame reached the host (0 = never)
 };

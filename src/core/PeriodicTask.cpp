@@ -32,16 +32,25 @@ void PeriodicTask::stop() {
 }
 
 void PeriodicTask::run() {
+    // Runs on a fixed grid (start + k * interval). Waiting a full interval after
+    // each run made the period interval + run time, so it slipped a little each time.
+    using Clock = std::chrono::steady_clock;
+    auto next = Clock::now() + interval_;
     for (;;) {
         {
             std::unique_lock lock(mutex_);
-            if (cv_.wait_for(lock, interval_, [&] { return !running_; })) return;
+            if (cv_.wait_until(lock, next, [&] { return !running_; })) return;
         }
         try {
             task_();
         } catch (const std::exception& e) {
             LOG_ERROR(name_.c_str(), "periodic task failed: " << e.what());
         }
+        next += interval_;
+        // A run longer than the interval skips the ticks it overran instead of
+        // firing back to back to catch up.
+        const auto now = Clock::now();
+        if (next <= now) next += interval_ * ((now - next) / interval_ + 1);
     }
 }
 

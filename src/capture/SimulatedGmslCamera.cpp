@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <stdexcept>
 
+#include "capture/CaptureErrors.hpp"
 #include "capture/TestPattern.hpp"
 #include "core/Logger.hpp"
 
@@ -108,24 +109,29 @@ void SimulatedGmslCamera::run() {
             continue;
         }
 
-        VideoFrame frame;
-        frame.channel = config_.channel;
-        frame.sequence = seq;
-        frame.captureTsNs = captureTs;
-        frame.width = config_.width;
-        frame.height = config_.height;
-        frame.buffer = pool_->acquire();
-        renderTestPattern(frame.buffer->data(), frame.width, frame.height, frame.channel, seq);
+        try {
+            VideoFrame frame;
+            frame.channel = config_.channel;
+            frame.sequence = seq;
+            frame.captureTsNs = captureTs;
+            frame.width = config_.width;
+            frame.height = config_.height;
+            frame.buffer = pool_->acquire();
+            renderTestPattern(frame.buffer->data(), frame.width, frame.height, frame.channel, seq);
 
-        // Transport latency differs per frame and per link, so frames reach the
-        // host out of capture order across channels -> asynchronous arrival.
-        clock_.sleepUntil(captureTs + latency(rng_));
-        if (!running_.load()) break;
-        frame.arrivalTsNs = clock_.now();
+            // Transport latency differs per frame and per link, so frames reach the
+            // host out of capture order across channels -> asynchronous arrival.
+            clock_.sleepUntil(captureTs + latency(rng_));
+            if (!running_.load()) break;
+            frame.arrivalTsNs = clock_.now();
 
-        lastDelivery_.store(frame.arrivalTsNs);
-        delivered_.fetch_add(1);
-        sink_->onFrame(std::move(frame));
+            lastDelivery_.store(frame.arrivalTsNs);
+            sink_->onFrame(std::move(frame));
+            delivered_.fetch_add(1);
+        } catch (const std::exception& e) {
+            lost_.fetch_add(1);
+            reportCaptureError(config_.channel, e, captureErrors_);
+        }
     }
     LOG_DEBUG("camera", "ch" << config_.channel << " stopped");
 }

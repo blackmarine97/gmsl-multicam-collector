@@ -113,7 +113,12 @@ private:
 struct FrameCollector final : IFrameSink {
     std::mutex m;
     std::vector<VideoFrame> frames;
+    std::atomic<int> throwNext{0};  // the next N frames throw instead of being kept
     void onFrame(VideoFrame f) override {
+        if (throwNext.load() > 0) {
+            throwNext.fetch_sub(1);
+            throw std::runtime_error("sink failed");
+        }
         std::lock_guard lock(m);
         frames.push_back(std::move(f));
     }

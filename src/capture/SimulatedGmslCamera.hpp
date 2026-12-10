@@ -69,6 +69,7 @@ private:
     std::atomic<std::uint64_t> delivered_{0};
     std::atomic<std::uint64_t> lost_{0};
     std::atomic<std::uint64_t> missed_{0};
+    std::uint64_t captureErrors_{0};  // capture thread only
     std::atomic<TimestampNs> lastDelivery_{0};
     std::atomic<bool> linkDown_{false};
     std::atomic<TimestampNs> linkRestorableAt_{0};

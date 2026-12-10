@@ -129,6 +129,11 @@ TEST(AppConfig, RejectsBadValuesFromConfigFiles) {
     EXPECT_TRUE(rejected(R"({"video":{"channels":3.9}})")) << "fractional integer";
     EXPECT_TRUE(rejected(R"({"video":{"captureQueue":-1}})")) << "would wrap to a huge size_t";
     EXPECT_TRUE(rejected(R"({"video":{"captureQueue":100000}})"));
+    // Regression: too big for an int, wrapped into a valid value (4294967396 -> 100).
+    EXPECT_TRUE(rejected(R"({"video":{"bitrateKbps":4294967396}})")) << "would wrap to 100";
+    EXPECT_TRUE(rejected(R"({"status":{"timeoutMs":4294967297}})")) << "would wrap to 1";
+    EXPECT_TRUE(rejected(R"({"video":{"channels":-4294967292}})")) << "would wrap to 4";
+    EXPECT_FALSE(rejected(R"({"simulation":{"seed":18446744073709551615}})")) << "fits a uint64";
     EXPECT_TRUE(rejected(R"({"video":"fast"})")) << "section of the wrong type";
     EXPECT_TRUE(rejected(R"({"mqtt":{"keepAliveSec":-5}})"));
     EXPECT_TRUE(rejected(R"({"mqtt":{"keepAliveSec":70000}})"));

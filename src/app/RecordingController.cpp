@@ -2,7 +2,9 @@
 
 #include <cmath>
 #include <sstream>
+#include <string>
 
+#include "app/RecordingLimits.hpp"
 #include "core/Logger.hpp"
 
 namespace gmsl {
@@ -40,7 +42,11 @@ std::string RecordingController::setFrameRate(double fps) {
 }
 
 std::string RecordingController::setSegmentDuration(double seconds) {
-    if (!std::isfinite(seconds) || seconds < 1.0 || seconds > 3600.0) return "seconds must be within [1, 3600]";
+    if (!std::isfinite(seconds) || seconds < limits::kMinSegmentSec || seconds > limits::kMaxSegmentSec) {
+        std::ostringstream os;
+        os << "seconds must be within [" << limits::kMinSegmentSec << ", " << limits::kMaxSegmentSec << "]";
+        return os.str();
+    }
     const TimestampNs ns = static_cast<TimestampNs>(seconds * static_cast<double>(kNsPerSec));
     targets_.scheduler->setDuration(ns);  // sensor files follow the video segments
     LOG_INFO("control", "segment duration set to " << seconds << " s");
@@ -48,7 +54,9 @@ std::string RecordingController::setSegmentDuration(double seconds) {
 }
 
 std::string RecordingController::setBitrate(int kbps) {
-    if (kbps < 100 || kbps > 50'000) return "kbps must be within [100, 50000]";
+    if (kbps < limits::kMinBitrateKbps || kbps > limits::kMaxBitrateKbps)
+        return "kbps must be within [" + std::to_string(limits::kMinBitrateKbps) + ", " +
+               std::to_string(limits::kMaxBitrateKbps) + "]";
     for (auto* r : targets_.recorders) r->setBitrateKbps(kbps);
     bitrate_.store(kbps);
     LOG_INFO("control", "bitrate set to " << kbps << " kbps (from next segment)");

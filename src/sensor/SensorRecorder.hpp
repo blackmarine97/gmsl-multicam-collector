@@ -48,8 +48,17 @@ private:
         std::ofstream out;
         std::uint64_t index{0};
     };
+    /// A queued sample, or (no descriptor) the close marker of a recording.
+    /// `minIndex` is the first index the sample's recording may use. Every item
+    /// carries it, so a close marker that DropOldest evicted from a full queue
+    /// loses nothing: the next recording's first sample closes the files instead.
+    struct Item {
+        SensorSample sample;
+        std::uint64_t minIndex{0};
+    };
 
     void run();
+    void startRecordingFrom(std::uint64_t minIndex);
     void write(const SensorSample& sample);
     void closeFiles();
     void waitForVideo(TimestampNs ts);
@@ -61,7 +70,8 @@ private:
     // file after recording stopped.
     std::mutex recordingMutex_;
     bool recording_{true};
-    BoundedQueue<SensorSample> queue_;
+    std::uint64_t recordingMinIndex_{0};  // under recordingMutex_
+    BoundedQueue<Item> queue_;
     std::thread thread_;
     std::atomic<std::uint64_t> written_{0};
 

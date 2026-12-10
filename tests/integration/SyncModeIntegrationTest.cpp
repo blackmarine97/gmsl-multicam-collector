@@ -6,6 +6,7 @@
 #include "capture/SimulatedGmslCamera.hpp"
 #include "sync/SyncMonitor.hpp"
 #include "sync/SyncStage.hpp"
+#include "support/FakeVideoDevice.hpp"
 
 using namespace gmsl;
 using namespace std::chrono_literals;
@@ -68,6 +69,29 @@ TEST(SyncModeIntegration, FreeRunCannotMeetTheRequirement) {
     EXPECT_TRUE(violates) << "complete=" << r.completeSets << " partial=" << r.partialSets
                           << " outOfSpec=" << r.outOfSpecSets << " max=" << r.maxSkewUs;
     EXPECT_FALSE(r.locked) << "the status report must not claim sync it does not have";
+}
+
+/// Regression: an exception in the sink escaped the capture thread, and
+/// std::terminate ended the whole process.
+TEST(SimulatedGmslCamera, AFrameThatThrowsIsDroppedAndCaptureGoesOn) {
+    SteadyClock clock;
+    auto pool = FrameBufferPool::create(VideoFrame::i420Size(32, 16), 2, 8);
+    FsyncTriggerGenerator trigger(clock, 100.0);
+    test::FrameCollector sink;
+    sink.throwNext = 2;
+    CameraSimConfig c;
+    c.width = 32;
+    c.height = 16;
+    c.fps = 100.0;
+    c.latencyMinNs = c.latencyMaxNs = 0;
+    SimulatedGmslCamera cam(c, clock, &trigger, pool);
+    cam.start(sink);
+    trigger.start();
+    EXPECT_TRUE(sink.waitFor(3));
+    trigger.stop();
+    cam.stop();
+    EXPECT_EQ(cam.stats().framesLost, 2u);
+    EXPECT_GE(cam.stats().framesDelivered, 3u);
 }
 
 /// Margin check: even with 2x the nominal sensor jitter, FSYNC stays in spec.

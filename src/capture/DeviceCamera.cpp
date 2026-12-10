@@ -3,6 +3,7 @@
 #include <chrono>
 #include <stdexcept>
 
+#include "capture/CaptureErrors.hpp"
 #include "core/Logger.hpp"
 
 namespace gmsl {
@@ -93,8 +94,13 @@ void DeviceCamera::run() {
                 device_->close();
                 break;
             case IVideoDevice::WaitResult::Frame:
-                deliver(buffer);
-                device_->release(buffer.index);
+                try {
+                    deliver(buffer);
+                } catch (const std::exception& e) {
+                    lost_.fetch_add(1);
+                    reportCaptureError(config_.channel, e, captureErrors_);
+                }
+                device_->release(buffer.index);  // back to the driver either way
                 break;
         }
     }
@@ -141,8 +147,8 @@ void DeviceCamera::deliver(const DeviceBuffer& buffer) {
     frame.arrivalTsNs = clock_.now();
 
     lastDelivery_.store(frame.arrivalTsNs);
-    delivered_.fetch_add(1);
     sink_->onFrame(std::move(frame));
+    delivered_.fetch_add(1);  // after the hand-over: a frame the sink threw on counts as lost only
 }
 
 }  // namespace gmsl

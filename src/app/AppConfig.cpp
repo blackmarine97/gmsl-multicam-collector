@@ -4,10 +4,13 @@
 #include <cctype>
 #include <cmath>
 #include <fstream>
+#include <cstdint>
 #include <initializer_list>
+#include <limits>
 #include <stdexcept>
 #include <type_traits>
 
+#include "app/RecordingLimits.hpp"
 #include "capture/PixelFormat.hpp"
 #include "core/Logger.hpp"
 #include "net/CurlHttpClient.hpp"
@@ -33,6 +36,12 @@ void read(const nlohmann::json& j, const char* key, T& field) {
         if (!it->is_number_integer()) throw std::invalid_argument(std::string("config: ") + key + " must be an integer");
         if (std::is_unsigned_v<T> && !it->is_number_unsigned())
             throw std::invalid_argument(std::string("config: ") + key + " must not be negative");
+        // ...and wrap a number too big for the field: 4294967396 became 100 in an int.
+        const bool fits = it->is_number_unsigned()
+                              ? it->template get<std::uint64_t>() <= static_cast<std::uint64_t>(std::numeric_limits<T>::max())
+                              : it->template get<std::int64_t>() >= static_cast<std::int64_t>(std::numeric_limits<T>::min()) &&
+                                    it->template get<std::int64_t>() <= static_cast<std::int64_t>(std::numeric_limits<T>::max());
+        if (!fits) throw std::invalid_argument(std::string("config: ") + key + " is out of range");
     }
     field = it->template get<T>();
 }
@@ -257,8 +266,11 @@ void AppConfig::validate() const {
     require(inRange(video.minFps, 1, 240) && inRange(video.maxFps, video.minFps, 240),
             "video.minFps/maxFps must satisfy 1 <= minFps <= maxFps <= 240");
     require(inRange(video.fps, video.minFps, video.maxFps), "video.fps must be within [minFps, maxFps]");
-    require(inRange(video.segmentSeconds, 0.5, 3600), "video.segmentSeconds must be within [0.5, 3600]");
-    require(video.bitrateKbps >= 100 && video.bitrateKbps <= 1'000'000, "video.bitrateKbps must be within [100, 1000000]");
+    // Same ranges as the remote commands (RecordingLimits.hpp).
+    require(inRange(video.segmentSeconds, limits::kMinSegmentSec, limits::kMaxSegmentSec),
+            "video.segmentSeconds must be within [0.5, 3600]");
+    require(video.bitrateKbps >= limits::kMinBitrateKbps && video.bitrateKbps <= limits::kMaxBitrateKbps,
+            "video.bitrateKbps must be within [100, 50000]");
     require(inRange(video.keyintSeconds, 0.01, 60), "video.keyintSeconds must be within [0.01, 60]");
     require(video.encoderThreads >= 0 && video.encoderThreads <= 64, "video.encoderThreads must be within [0, 64]");
     require(video.captureQueue >= 4 && video.captureQueue <= 4096, "video.captureQueue must be within [4, 4096]");

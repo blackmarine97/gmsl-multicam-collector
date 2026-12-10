@@ -2,6 +2,7 @@
 
 #include <stdexcept>
 
+#include "capture/CaptureErrors.hpp"
 #include "capture/PixelFormat.hpp"
 #include "core/Logger.hpp"
 
@@ -166,20 +167,28 @@ void FileVideoSource::run() {
                 }
                 break;
             case IVideoDevice::WaitResult::Frame: {
-                VideoFrame frame;
-                frame.channel = config_.channel;
-                frame.sequence = buffer.sequence;
-                frame.captureTsNs = *captureTs;
-                frame.width = config_.width;
-                frame.height = config_.height;
-                frame.buffer = pool_->acquire();
-                convertToI420(PixelFormat::Nv12, buffer.data, buffer.stride, config_.width, config_.height,
-                              frame.buffer->data());
-                device_->release(buffer.index);
-                frame.arrivalTsNs = clock_.now();
-                lastDelivery_.store(frame.arrivalTsNs);
-                delivered_.fetch_add(1);
-                sink_->onFrame(std::move(frame));
+                bool released = false;
+                try {
+                    VideoFrame frame;
+                    frame.channel = config_.channel;
+                    frame.sequence = buffer.sequence;
+                    frame.captureTsNs = *captureTs;
+                    frame.width = config_.width;
+                    frame.height = config_.height;
+                    frame.buffer = pool_->acquire();
+                    convertToI420(PixelFormat::Nv12, buffer.data, buffer.stride, config_.width, config_.height,
+                                  frame.buffer->data());
+                    device_->release(buffer.index);
+                    released = true;
+                    frame.arrivalTsNs = clock_.now();
+                    lastDelivery_.store(frame.arrivalTsNs);
+                    sink_->onFrame(std::move(frame));
+                    delivered_.fetch_add(1);
+                } catch (const std::exception& e) {
+                    if (!released) device_->release(buffer.index);
+                    lost_.fetch_add(1);
+                    reportCaptureError(config_.channel, e, captureErrors_);
+                }
                 break;
             }
         }

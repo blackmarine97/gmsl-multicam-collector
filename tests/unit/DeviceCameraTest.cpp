@@ -91,6 +91,23 @@ TEST(DeviceCamera, DeliversConvertedFramesWithDriverTimestamps) {
     EXPECT_GT(f.camera->stats().lastDeliveryNs, 0);
 }
 
+/// Regression: an exception while handling one frame (a sink or buffer allocation
+/// failing) escaped the capture thread, and std::terminate ended the recording.
+TEST(DeviceCamera, AFrameThatThrowsIsDroppedAndCaptureGoesOn) {
+    Fixture f;
+    f.sink.throwNext = 1;
+    f.queue(1, 5'000'000);
+    f.queue(2, 6'000'000);
+    f.camera->start(f.sink);
+    ASSERT_TRUE(f.waitFor(1));
+    f.camera->stop();
+    EXPECT_EQ(f.sink.frames.at(0).sequence, 2u);
+    EXPECT_EQ(f.device->released.load(), 2) << "the failed frame's buffer still goes back to the driver";
+    const auto s = f.camera->stats();
+    EXPECT_EQ(s.framesDelivered, 1u);
+    EXPECT_EQ(s.framesLost, 1u);
+}
+
 /// Regression: a driver on another clock (wall time is decades "ahead" of the
 /// monotonic clock) made the sync wait for missing frames forever: its timeout
 /// compares capture times with the monotonic clock. Such frames now carry their

@@ -198,6 +198,30 @@ TEST(SensorRecorder, FollowsRecordingStateAndNeverReusesAnIndex) {
     std::filesystem::remove_all(dir);
 }
 
+/// Regression: the close marker was an ordinary queue item, so DropOldest could
+/// evict it from a full queue. The next recording then wrote into the previous
+/// recording's file (index 0 here) instead of a new one.
+TEST(SensorRecorder, ADroppedCloseMarkerStillStartsANewFile) {
+    const auto dir = std::filesystem::temp_directory_path() / "gmsl_sensor_marker_drop_test";
+    std::filesystem::remove_all(dir);
+    SegmentTimeline timeline;
+    timeline.segmentStarted(0, 0);
+    timeline.advance(kNsPerMs);  // the video stays behind every sample: the first one waits
+    SensorRecorder rec(dir, timeline, 2);
+    rec.start();
+    SimulatedAccelerometer imu("imu0", 100.0, 1);
+    rec.onSample(imu.read(10 * kNsPerMs));                   // the worker takes it and waits 0.5 s
+    std::this_thread::sleep_for(100ms);
+    rec.setRecording(false);                                 // marker queued
+    rec.setRecording(true);
+    for (int i = 2; i < 5; ++i) rec.onSample(imu.read(i * 10 * kNsPerMs));  // a 2-deep queue drops the marker
+    rec.stop();
+    EXPECT_GE(rec.samplesDropped(), 1u);
+    EXPECT_EQ(countRows(dir / "sensors/imu0_seg000000.csv"), 1) << "only the first recording's sample";
+    EXPECT_EQ(countRows(dir / "sensors/imu0_seg000001.csv"), 2) << "the restart gets a new index";
+    std::filesystem::remove_all(dir);
+}
+
 /// Regression: a sample that passed the recording check just before stop pushed its
 /// close marker was queued behind the marker, reopened a file, and from then on the
 /// sensor's segment index ran one ahead of the video's.

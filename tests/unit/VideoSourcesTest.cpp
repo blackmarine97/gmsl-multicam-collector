@@ -105,6 +105,21 @@ TEST(FileVideoSource, PulseWithoutADecodedFrameCountsAsLost) {
     EXPECT_EQ(f.sink.count(), 1u);
 }
 
+/// Regression: an exception while handling a frame escaped the capture thread
+/// (std::terminate ends the whole recording).
+TEST(FileVideoSource, AFrameThatThrowsIsDroppedAndCaptureGoesOn) {
+    FileFixture f;
+    f.queue(2);
+    f.sink.throwNext = 1;
+    f.source->start(f.sink);
+    f.trigger.fire(1'000'000);
+    EXPECT_TRUE(FileFixture::waitUntil([&] { return f.source->stats().framesLost == 1; }));
+    f.trigger.fire(2'000'000);
+    ASSERT_TRUE(f.sink.waitFor(1));
+    EXPECT_EQ(f.source->stats().framesDelivered, 1u);
+    EXPECT_TRUE(FileFixture::waitUntil([&] { return f.device->released.load() == 2; }));
+}
+
 TEST(FileVideoSource, PulsesSkippedWhileBusyCountAsMissed) {
     FileFixture f;
     f.queue(2);

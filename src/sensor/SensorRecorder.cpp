@@ -17,19 +17,19 @@ SensorRecorder::~SensorRecorder() { stop(); }
 
 void SensorRecorder::onSample(const SensorSample& sample) {
     std::lock_guard lock(recordingMutex_);
-    if (recording_) queue_.push(sample);  // DropOldest: never blocks under the lock
+    if (recording_) queue_.push(Item{sample, recordingMinIndex_});  // DropOldest: never blocks under the lock
 }
 
 void SensorRecorder::setRecording(bool enabled) {
     std::lock_guard lock(recordingMutex_);
     const bool was = std::exchange(recording_, enabled);
     if (was && !enabled) {
-        // Close marker: the last item of this recording. It has no descriptor and
-        // carries, in place of a time, the first index the next recording can use.
+        // The next recording starts at the first index the video has not used yet.
         // Read now, before the video side can start that recording.
-        SensorSample marker;
-        marker.timestampNs = static_cast<TimestampNs>(timeline_.nextIndex());
-        queue_.push(std::move(marker));
+        recordingMinIndex_ = std::max(recordingMinIndex_, timeline_.nextIndex());
+        // Close marker: closes the files as soon as this recording's samples are
+        // written, without waiting for the next recording's first sample.
+        queue_.push(Item{SensorSample{}, recordingMinIndex_});
     }
 }
 
@@ -45,19 +45,26 @@ void SensorRecorder::stop() {
 }
 
 void SensorRecorder::run() {
-    while (auto sample = queue_.pop()) {
+    while (auto item = queue_.pop()) {
         try {
-            if (sample->descriptor) {
-                write(*sample);
-            } else {
+            if (!item->sample.descriptor) {  // close marker
                 closeFiles();
-                minIndex_ = std::max(minIndex_, static_cast<std::uint64_t>(sample->timestampNs));
+                minIndex_ = std::max(minIndex_, item->minIndex);
+            } else {
+                // A newer recording whose close marker was dropped: close the old files first.
+                if (item->minIndex > minIndex_) startRecordingFrom(item->minIndex);
+                write(item->sample);
             }
         } catch (const std::exception& e) {
             LOG_ERROR("sensor", "write failed: " << e.what());
         }
     }
     files_.clear();  // closes and flushes all files
+}
+
+void SensorRecorder::startRecordingFrom(std::uint64_t minIndex) {
+    closeFiles();
+    minIndex_ = minIndex;
 }
 
 void SensorRecorder::closeFiles() {

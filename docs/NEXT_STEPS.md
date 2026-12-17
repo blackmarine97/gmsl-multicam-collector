@@ -30,7 +30,7 @@
 
 ### 남은 것
 
-- 실제 웹캠, 실제 RTSP 카메라로는 시험하지 못함(README §7).
+- 실제 RTSP 카메라로는 시험하지 못함. 웹캠은 로지텍 C920을 WSL에 USB/IP로 붙여 시험함(DEVLOG §17). 네이티브 리눅스 USB에서는 아직 시험하지 않음.
 - 제출 전에 이 파일을 지우거나 정리.
 
 ### 전체 코드 점검에서 남긴 문제 (DEVLOG §14)
@@ -48,7 +48,7 @@
 ### 테스트
 
 ```bash
-(cd build && ctest -j8 --output-on-failure)          # C++ 221개
+(cd build && ctest -j8 --output-on-failure)          # C++ 222개
 (cd server && python3 -m unittest -q test_status_server)  # Python 25개
 (cd scripts && python3 -m unittest -q test_verify_tools)   # 분석 도구 6개
 python3 scripts/smoke_test.py                        # 39개

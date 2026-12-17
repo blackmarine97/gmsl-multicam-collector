@@ -161,6 +161,30 @@ TEST(ChannelSupervisor, SuccessfulReconnectWithoutFramesIsRetried) {
     EXPECT_EQ(f.camera.attemptTimes.size(), 2u) << "retry once the grace period for frames has passed";
 }
 
+/// An input that opens fine but takes longer than stallTimeout to deliver (a USB
+/// webcam over a slow link, an RTSP stream waiting for a keyframe) must get more
+/// time after each reopen; a fixed wait would restart it forever.
+TEST(ChannelSupervisor, WaitAfterASuccessfulReopenGrowsUntilFramesArrive) {
+    Fixture f;
+    f.becomeHealthy();
+    f.camera.reconnectResult = true;
+    f.run(ms(500 + 500 + 500 + 800 + 800 + 100));
+    const auto& t = f.camera.attemptTimes;
+    ASSERT_GE(t.size(), 4u);
+    EXPECT_EQ(t[1] - t[0], ms(500)) << "at least stallTimeout";
+    EXPECT_EQ(t[2] - t[1], ms(500));
+    EXPECT_EQ(t[3] - t[2], ms(800)) << "then the backoff, capped at reconnectMax";
+
+    // The first frame resets the wait for the next outage.
+    f.camera.deliver();
+    f.supervisor->tick();
+    ASSERT_EQ(f.health().state, ChannelState::Healthy);
+    f.camera.attemptTimes.clear();
+    f.run(ms(500 + 500 + 100));
+    ASSERT_GE(f.camera.attemptTimes.size(), 2u);
+    EXPECT_EQ(f.camera.attemptTimes[1] - f.camera.attemptTimes[0], ms(500));
+}
+
 TEST(ChannelSupervisor, ThrowingReconnectCountsAsFailedAttempt) {
     Fixture f;
     f.becomeHealthy();

@@ -167,6 +167,7 @@ TEST(AppConfig, FfmpegInputsAndCsvSensorsAreChecked) {
     expectInvalid([](AppConfig& c) { c.video.inputs.pop_back(); }, "one input per channel");
     expectInvalid([](AppConfig& c) { c.video.inputs[1].clear(); }, "no empty input");
     expectInvalid([](AppConfig& c) { c.video.ffmpegPath.clear(); }, "ffmpeg path");
+    expectInvalid([](AppConfig& c) { c.video.webcamFormat = "-vf"; }, "format that reads as an option");
     expectInvalid([](AppConfig& c) { c.video.backend = "gstreamer"; }, "unknown backend");
     expectInvalid([](AppConfig& c) { c.sensors.source = "csv"; }, "csv without any file");
     expectInvalid([](AppConfig& c) { c.sensors.source = "i2c"; }, "unknown sensor source");

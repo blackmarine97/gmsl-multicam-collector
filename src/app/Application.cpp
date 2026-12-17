@@ -100,7 +100,10 @@ void Application::build() {
         }
     } else if (v.backend == "webcam" || v.backend == "network") {
         for (int ch = 0; ch < v.channels; ++ch) {
-            const LiveSourceConfig c{ch, v.inputs[static_cast<std::size_t>(ch)], v.width, v.height, v.ffmpegPath};
+            const LiveSourceConfig c{ch,           v.inputs[static_cast<std::size_t>(ch)],
+                                     v.width,      v.height,
+                                     v.ffmpegPath, static_cast<int>(std::lround(v.fps)),
+                                     v.webcamFormat};
             if (v.backend == "webcam")
                 cameras_.push_back(std::make_unique<WebcamVideoSource>(c, clock_, pool_));
             else

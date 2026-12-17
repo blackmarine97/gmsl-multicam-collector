@@ -225,7 +225,16 @@ TEST(FileVideoSource, RejectsMissingPathAndTooSmallBuffers) {
 TEST(LiveVideoSources, FfmpegArgumentsPerInputKind) {
     LiveSourceConfig c;
     c.input = "/dev/video0";
-    EXPECT_EQ(WebcamVideoSource::inputArgs(c), (std::vector<std::string>{"-f", "v4l2", "-i", "/dev/video0"}));
+    c.width = 1280;
+    c.height = 720;
+    c.fps = 25;
+    EXPECT_EQ(WebcamVideoSource::inputArgs(c),
+              (std::vector<std::string>{"-f", "v4l2", "-video_size", "1280x720", "-framerate", "25", "-i", "/dev/video0"}))
+        << "no format: the camera's default";
+    c.inputFormat = "mjpeg";
+    EXPECT_EQ(WebcamVideoSource::inputArgs(c),
+              (std::vector<std::string>{"-f", "v4l2", "-input_format", "mjpeg", "-video_size", "1280x720", "-framerate",
+                                        "25", "-i", "/dev/video0"}));
 
     c.input = "rtsp://cam/stream";
     const auto rtsp = NetworkStreamVideoSource::inputArgs(c);

@@ -92,7 +92,8 @@ AppConfig AppConfig::fromJson(const nlohmann::json& j) {
     rejectUnknownKeys(section(j, "video"), "video.",
                       {"channels", "width", "height", "fps", "minFps", "maxFps", "syncMode", "segmentSeconds", "bitrateKbps",
                        "preset", "tune", "profile", "keyintSeconds", "encoderThreads", "captureQueue", "encoderQueue",
-                       "container", "backend", "v4l2Devices", "v4l2PixelFormat", "inputs", "loop", "ffmpegPath"});
+                       "container", "backend", "v4l2Devices", "v4l2PixelFormat", "inputs", "loop", "ffmpegPath",
+                       "webcamFormat"});
     rejectUnknownKeys(section(j, "simulation"), "simulation.",
                       {"jitterStdUs", "maxSensorOffsetUs", "latencyMinMs", "latencyMaxMs", "dropProbability", "freeRunPpm", "seed"});
     rejectUnknownKeys(section(j, "sync"), "sync.", {"maxSkewMs", "matchWindowMs", "maxWaitMs"});
@@ -133,6 +134,7 @@ AppConfig AppConfig::fromJson(const nlohmann::json& j) {
     read(v, "inputs", c.video.inputs);
     read(v, "loop", c.video.loop);
     read(v, "ffmpegPath", c.video.ffmpegPath);
+    read(v, "webcamFormat", c.video.webcamFormat);
 
     const auto& s = section(j, "simulation");
     read(s, "jitterStdUs", c.simulation.jitterStdUs);
@@ -223,7 +225,8 @@ nlohmann::json AppConfig::toJson() const {
           {"encoderThreads", video.encoderThreads}, {"captureQueue", video.captureQueue},
           {"encoderQueue", video.encoderQueue}, {"container", video.container}, {"backend", video.backend},
           {"v4l2Devices", video.v4l2Devices}, {"v4l2PixelFormat", video.v4l2PixelFormat}, {"inputs", video.inputs},
-          {"loop", video.loop}, {"ffmpegPath", video.ffmpegPath}}},
+          {"loop", video.loop}, {"ffmpegPath", video.ffmpegPath},
+          {"webcamFormat", video.webcamFormat}}},
         {"metrics", {{"enabled", metrics.enabled}, {"bindAddress", metrics.bindAddress}, {"port", metrics.port}}},
         {"storage", {{"maxTotalMB", storage.maxTotalMB}, {"minFreeMB", storage.minFreeMB}}},
         {"simulation",
@@ -285,6 +288,10 @@ void AppConfig::validate() const {
         require(std::none_of(video.inputs.begin(), video.inputs.end(), [](const std::string& s) { return s.empty(); }),
                 "video.inputs must not be empty");
         require(!video.ffmpegPath.empty(), "video.ffmpegPath must not be empty");
+        // A plain name: it is one ffmpeg argument and must not read as an option.
+        require(std::all_of(video.webcamFormat.begin(), video.webcamFormat.end(),
+                            [](unsigned char ch) { return std::isalnum(ch) || ch == '_'; }),
+                "video.webcamFormat must be a format name such as 'mjpeg', or empty");
     }
     require(sensors.source == "simulated" || sensors.source == "csv", "sensors.source must be 'simulated' or 'csv'");
     if (sensors.enabled && sensors.source == "csv")

@@ -98,6 +98,8 @@ CSV format: a `time_s,value` header (temperature, humidity) or `time_s,x,y,z` (a
              "inputs": ["rtsp://192.168.0.10/stream1", "udp://0.0.0.0:5000"] } }
 ```
 
+The webcam is asked for `width`×`height` at `fps` in `video.webcamFormat` (default `mjpeg`). V4L2 picks the nearest mode the camera has, and ffmpeg scales to the configured size. MJPEG is the default because many UVC webcams open in raw YUYV at full size, which USB 2 carries at only a few fps. Set `"webcamFormat": ""` for a camera without MJPEG, which then opens in its own default format. A live input can pause for longer than a GMSL link does (USB hiccups, an RTSP keyframe wait), so raise `health.stallTimeoutMs` (e.g. 2000) to stop short pauses from triggering reconnects.
+
 Live sources run on their own clocks. Frames are stamped on arrival and matched in software only, so several live channels do not meet the 2 ms bound of a shared FSYNC. A source that drops out is reconnected by the channel supervisor, as with V4L2. To try the network input without a camera, stream a test pattern locally:
 
 ```bash
@@ -269,7 +271,7 @@ scripts/run_tests.sh --sanitize
 
 | Suite | Count | Covers |
 |---|---|---|
-| C++ unit (`-L unit`) | 184 | Queue, buffer pool, histogram, sync algorithm (incl. an arrival-order-independence property test), sync window and `locked`, sensor files split at the video's segment boundaries, channel supervisor, MP4 muxer, retention, saved-file list, pixel formats, device camera (fake device), file/webcam/network sources (fake device, manual trigger), asynchronous segment writer (ordering, error hand-off, close waits), CSV sensor replay, Prometheus format, segment scheduler, MQTT codec (byte-exact against the spec), command parsing & dispatch, controller input validation, sensors, x264 (SPS/PPS/IDR), channel recorder, status reporter (backoff), config & CLI (incl. the 20–30 s report interval) |
+| C++ unit (`-L unit`) | 185 | Queue, buffer pool, histogram, sync algorithm (incl. an arrival-order-independence property test), sync window and `locked`, sensor files split at the video's segment boundaries, channel supervisor, MP4 muxer, retention, saved-file list, pixel formats, device camera (fake device), file/webcam/network sources (fake device, manual trigger), asynchronous segment writer (ordering, error hand-off, close waits), CSV sensor replay, Prometheus format, segment scheduler, MQTT codec (byte-exact against the spec), command parsing & dispatch, controller input validation, sensors, x264 (SPS/PPS/IDR), channel recorder, status reporter (backoff), config & CLI (incl. the 20–30 s report interval) |
 | C++ integration (`-L integration`) | 37 | Full pipeline (skew, splitting and bitstream verified from files), channel recovery after a link failure, metrics endpoint, missing V4L2 devices, FSYNC vs free-run, margin under 2× jitter, HTTP reporting (in-process server; capture unaffected when the server is down), MQTT (fake broker over real TCP: command & ack, reconnect & resubscribe, keep-alive, remote control of a running pipeline, `video/status` and `video/control`), libcurl client, real ffmpeg (decoding, sample files through the whole pipeline with zero partial sets, a live UDP stream; skipped without ffmpeg) |
 | Python tools | 6 | `scripts/test_verify_tools.py`: `verify_sync.py`, `inspect_h264.py` and `align_sensors.py` give the right verdict on synthetic runs (a log without video, a 60 fps run, a half-written manifest row, a limit for a sensor without data) |
 | Python | 25 | Status server contract tests (`server/test_status_server.py`): reports, `GET /status`, `POST /control` against an in-process MQTT broker that answers like the collector (ack matching, rejection, device offline, broker down), MQTT encoding |
@@ -282,7 +284,7 @@ The smoke test can also be run on its own (defaults: 4ch, 1920×1080, 30 fps, 8 
 python3 scripts/smoke_test.py --bin build/src/gmsl_collector
 ```
 
-All 221 C++ tests pass in Release (with and without TLS), **AddressSanitizer + UBSan** and **ThreadSanitizer** builds, with zero sanitizer reports. The GCC 11 TSan false positive on `condition_variable::wait_for` and its workaround are described in [DEVLOG §6](docs/DEVLOG.md#6-threadsanitizer가-경고-450개를-냈다-도구-버그-확인과-우회).
+All 222 C++ tests pass in Release (with and without TLS), **AddressSanitizer + UBSan** and **ThreadSanitizer** builds, with zero sanitizer reports. The GCC 11 TSan false positive on `condition_variable::wait_for` and its workaround are described in [DEVLOG §6](docs/DEVLOG.md#6-threadsanitizer가-경고-450개를-냈다-도구-버그-확인과-우회).
 
 All tests run with `ctest` alone — no external broker or server. The MQTT integration tests use an in-process broker (`tests/support/FakeMqttBroker`) that speaks real MQTT 3.1.1 over TCP.
 
@@ -325,7 +327,7 @@ docker/      Mosquitto, Prometheus and Grafana configuration
 - **MP4 and crashes**: the MP4 index is written when a segment closes, so a crash leaves the current segment unplayable. Raw `.h264` (the default) stays decodable up to the cut.
 - **MQTT publishes at QoS 0, subscribes at QoS 1**: command acks are matched by request ID, so if an ack is lost the controller re-sends the request. Rationale in DESIGN.md §9.3.
 - **Docker**: the main stack was run by hand on Docker Desktop with WSL 2 (status reports, MQTT commands, link failure and recovery; a 41-segment recording passed verification with a maximum skew of 982 us). The Prometheus and Grafana containers start, but the dashboard itself has not been checked. The CI job has not been checked.
-- **Webcam not tested with a real webcam**: the webcam source is ffmpeg's V4L2 input plus the same code as the network source, which is tested against a live local stream. Only a missing device was tried for real.
+- **Webcam tested only through WSL**: a Logitech C920 was recorded at 1280×720 for 30 s, attached to WSL 2 with usbipd-win. That gave 697 frames, and `verify_sync.py` and `inspect_h264.py` passed. The USB/IP link itself delivers about 24 fps with pauses of up to 1 s, so this run says nothing about frame timing on native USB. See DEVLOG §17. A real RTSP camera has not been tried.
 - **Known open issues**: a full code review fixed every high- and medium-priority problem it found and the low-priority ones as well (DEVLOG §14–§16).
 - **No real camera tested**: the V4L2 backend was written without hardware. Everything above the ioctl layer is tested with a fake device, and a missing device is tested for real; expect driver-specific adjustments.
 

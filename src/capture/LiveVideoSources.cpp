@@ -25,8 +25,16 @@ LiveVideoSource::LiveVideoSource(const LiveSourceConfig& config, std::vector<std
               ffmpegUnlessGiven(std::move(device), config, std::move(inputArgs)), clock, std::move(pool)) {}
 
 std::vector<std::string> WebcamVideoSource::inputArgs(const LiveSourceConfig& config) {
-    // Size and rate are left to the camera: asking for a mode it lacks fails to open.
-    return {"-f", "v4l2", "-i", config.input};
+    // Size and rate are requests: V4L2 adjusts them to the nearest mode the camera has,
+    // and ffmpeg scales to width x height anyway. Without them a UVC camera opens in its
+    // default mode, often raw YUYV at full size, which USB 2 carries at only a few fps.
+    // The format is not adjusted: a camera without it fails to open, so it can be left
+    // empty for the camera's default.
+    std::vector<std::string> args{"-f", "v4l2"};
+    if (!config.inputFormat.empty()) args.insert(args.end(), {"-input_format", config.inputFormat});
+    args.insert(args.end(), {"-video_size", std::to_string(config.width) + "x" + std::to_string(config.height),
+                             "-framerate", std::to_string(config.fps), "-i", config.input});
+    return args;
 }
 
 WebcamVideoSource::WebcamVideoSource(const LiveSourceConfig& config, const IClock& clock,

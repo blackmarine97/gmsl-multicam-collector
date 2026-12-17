@@ -110,6 +110,7 @@ void ChannelSupervisor::tick() {
                     if (newFrame) {
                         const TimestampNs outage = delivered - previousFrameAt;
                         ch.health.state = ChannelState::Healthy;
+                        ch.backoffNs = config_.reconnectMinNs;
                         ++ch.health.recoveries;
                         ch.health.totalDowntimeNs += outage;
                         events.emplace_back(ch.health, "recovered after " + std::to_string(nsToMs(outage)) + " ms");
@@ -161,14 +162,12 @@ bool ChannelSupervisor::attemptReconnect(IVideoSource& camera, int channel) {
 }
 
 void ChannelSupervisor::scheduleNextAttempt(Channel& ch, TimestampNs now, bool ok) {
-    if (ok) {
-        // Give frames time to arrive before trying again.
-        ch.nextAttemptAt = now + config_.stallTimeoutNs;
-        ch.backoffNs = config_.reconnectMinNs;
-    } else {
-        ch.nextAttemptAt = now + ch.backoffNs;
-        ch.backoffNs = std::min(ch.backoffNs * 2, config_.reconnectMaxNs);
-    }
+    // A reopen that succeeds is not yet a recovery: some inputs (a USB webcam, an RTSP
+    // stream waiting for a keyframe) take longer than stallTimeout to deliver their first
+    // frame. Waiting a fixed stallTimeout after each reopen would restart such an input
+    // forever, so the wait grows with the backoff until a frame arrives (which resets it).
+    ch.nextAttemptAt = now + (ok ? std::max(config_.stallTimeoutNs, ch.backoffNs) : ch.backoffNs);
+    ch.backoffNs = std::min(ch.backoffNs * 2, config_.reconnectMaxNs);
 }
 
 }  // namespace gmsl

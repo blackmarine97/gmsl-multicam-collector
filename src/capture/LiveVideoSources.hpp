@@ -15,6 +15,8 @@ struct LiveSourceConfig {
     int width{1920};
     int height{1080};
     std::string ffmpegPath{"ffmpeg"};
+    int fps{30};              // webcam: rate asked of the camera
+    std::string inputFormat;  // webcam: -input_format (e.g. mjpeg); empty = the camera's default
 };
 
 /// A live input decoded by ffmpeg: a capture thread, I420 conversion, and

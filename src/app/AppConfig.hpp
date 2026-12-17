@@ -36,6 +36,10 @@ struct VideoConfig {
     std::vector<std::string> inputs;
     bool loop{true};  // file: start again at the end
     std::string ffmpegPath{"ffmpeg"};
+    // webcam: the format asked of the camera (ffmpeg -input_format), e.g. mjpeg, yuyv422, h264.
+    // MJPEG by default: raw YUYV at HD sizes is limited to a few fps by USB 2 bandwidth.
+    // "" leaves it to the camera.
+    std::string webcamFormat{"mjpeg"};
     std::vector<std::string> v4l2Devices;  // one per channel, when backend is v4l2
     std::string v4l2PixelFormat{"uyvy"};   // uyvy | yuyv | nv12
 };

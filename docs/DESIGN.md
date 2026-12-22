@@ -30,14 +30,14 @@
 | 채널 간 타임스탬프 차이 **≤ 2 ms** | ① 공유 FSYNC 트리거(하드웨어 동기 노출) ② 캡처 시각 기준 그룹핑(`FrameSynchronizer`) ③ 세트마다 skew 측정·판정·기록 ④ 외부 스크립트로 독립 검증 | §5 |
 | libx264 H.264 인코딩 | `IVideoEncoder` ← `X264Encoder`(pimpl). 채널당 인코더 스레드 1개 | §8 |
 | 정해진 간격마다 파일 분할 | `SegmentScheduler`가 세트 단위로 분할 결정 → 모든 채널이 같은 세트에서 분할. 세그먼트마다 인코더를 새로 열어 SPS/PPS/IDR로 시작 | §8 |
-| 온도·습도·가속도 수집 | `ISensorSource` 구현 3종, EDF 스케줄러 1스레드(`SensorSampler`), 비동기 기록(`SensorRecorder`). 영상과 같은 시계 사용. 센서 파일은 영상 세그먼트 경계(`SegmentTimeline`)에서 나뉘어 같은 번호를 가짐 | `sensor/` |
+| 온도·습도·가속도 수집 | `SimulatedSensorSource`(`std::mt19937`)를 상속한 센서 3종, EDF 스케줄러 1스레드(`SensorSampler`), 비동기 기록(`SensorRecorder`). 영상과 같은 시계 사용. 센서 파일은 영상 세그먼트 경계(`SegmentTimeline`)에서 나뉘어 같은 번호를 가짐 | `sensor/` |
 | 영상 입력 (`IVideoSource`) | 시뮬레이터, V4L2, 녹화 파일(`FileVideoSource`), 웹캠(`WebcamVideoSource`), 네트워크 스트림(`NetworkStreamVideoSource`). 파일·네트워크는 ffmpeg 자식 프로세스로, 웹캠은 OpenCV `VideoCapture`로 읽음 | §16 |
-| 센서 입력 (`ISensorSource`) | 시뮬레이터, CSV 재생(`CsvSensorSource`) | §16 |
+| 센서 입력 (`ISensorSource`) | 난수 시뮬레이터(`SimulatedSensorSource`), CSV 재생(`CsvSensorSource`) | §16 |
 | HTTP POST 상태 보고 | `StatusReporter` → `IHttpClient`(libcurl, 없으면 cpp-httplib). 주기 보고 + 즉시 보고 + 지수 백오프 | §9, §16 |
 | MQTT 제어 명령 수신 | MQTT 3.1.1 클라이언트 직접 구현(코덱/전송 분리), `CommandDispatcher` + 명령별 핸들러 | §9 |
 | OpenAPI 서버 Docker 연동 | spec-first `openapi.yaml` → Python 서버 구현, Swagger UI, Prism 목 서버, compose | §9 |
 | C++17, SOLID, Producer–Consumer | §7, §10 | |
-| 유닛·통합 테스트 | 109 + 24 (C++), 9 (Python), 스모크, 실제 브로커 시험, 새니타이저 빌드 | §12 |
+| 유닛·통합 테스트 | C++ 유닛·통합, Python 서버·도구(개수는 README §4), 스모크, 실제 브로커 시험, 새니타이저 빌드 | §12 |
 
 과제 조건에 없지만 추가한 기능(카메라 재연결, MP4, 디스크 관리, Prometheus, TLS, V4L2 등)은 [§15](#15-과제-범위를-넘어-추가한-기능)에 있습니다.
 
@@ -539,6 +539,7 @@ sequenceDiagram
     participant H as HttpLibClient
     participant SV as status-server
 
+    Note over RP: 시작 1초 뒤 첫 보고 (서버가 장치를 바로 알게)
     loop 매 interval 20~30 s (실패 시 interval × 2^n, 최대 30 s)
         RP->>AG: collectStatus()
         AG-->>RP: DeviceStatus JSON (fps·kbps는 직전 스냅샷과의 차분)
@@ -591,7 +592,7 @@ sequenceDiagram
 ### 9.1 역할 분리
 - **HTTP POST(장치 → 서버)**: `POST /status`로 보내는 주기적인 상태 보고. 어느 장치인지는 본문의 `deviceId`로 구분합니다. 이 값은 서버의 저장 파일 이름이 되므로 서버가 형식을 검사합니다. 경로에 장치를 적는 `POST /api/v1/devices/{id}/status`도 같은 처리로 남겨 두었습니다. 상태는 멱등이고 마지막 값이 중요한 데이터입니다. 과제 요구대로 간격은 20~30초(기본 20초)이고, 이 범위 밖의 설정은 시작할 때 거부합니다. 실패 뒤 백오프도 30초를 넘지 않습니다. 테스트처럼 빨리 보고해야 할 때만 `status.allowShortInterval`을 켜서 30초 미만을 허용합니다. 보고에는 이번 실행에서 저장한 파일 목록(`storage.files`, 최근 `채널 수 × 8`개)도 들어 있습니다. 전체 목록은 `segments.csv`에 있으므로 보고가 실행 시간에 비례해 커지지 않도록 개수를 제한했습니다.
 - **MQTT(서버 → 장치)**: 제어. 장치는 바깥으로 연결만 맺으므로 NAT나 방화벽 뒤에서도 동작하고, 장치에 서버 포트를 열 필요가 없습니다. `online` 토픽(retained + Last Will)으로 연결 상태를 브로커가 대신 알려 줍니다.
-- **MQTT 공용 토픽(과제 명세)**: 과제가 이름을 정한 `video/control`(구독)과 `video/status`(발행)도 둡니다. `video/control`은 `start`/`stop` 같은 단어 하나나 명령 JSON을 받고, ack는 `video/control/ack`로 보냅니다. `video/status`에는 HTTP 보고와 같은 문서를 5초마다(`mqtt.statusIntervalSec`) retained로 발행하므로, 새로 구독한 쪽도 바로 마지막 상태를 받습니다. 이 토픽들은 장치 ID가 없으므로 장치가 여러 대면 설정으로 토픽을 나눠야 합니다. 장치별 토픽(`gmsl/<id>/cmd`)은 `POST /control`이 계속 사용합니다.
+- **MQTT 공용 토픽(과제 명세)**: 과제가 이름을 정한 `video/control`(구독)과 `video/status`(발행)도 둡니다. `video/control`은 `start`/`stop` 같은 단어 하나나 명령 JSON을 받고, ack는 `video/control/ack`로 보냅니다. `video/status`에는 HTTP 보고와 같은 문서를 5초마다(`mqtt.statusIntervalSec`) retained로 발행하므로, 새로 구독한 쪽도 바로 마지막 상태를 받습니다. `POST /control`도 `video/control`로 발행합니다. 이 토픽은 모든 수집기가 함께 받으므로 메시지에 `deviceId`를 넣고, 수집기는 다른 장치 앞으로 온 명령을 실행하지도 응답하지도 않습니다. `deviceId`가 없는 명령은 받은 수집기가 모두 실행합니다. 장치별 토픽(`gmsl/<id>/cmd`)은 브로커 권한을 장치마다 나눌 때 쓸 수 있게 남겼습니다(`--mqtt-control-topic`).
 - **REST API(사용자 → 서버)**: `GET /status`는 최신 상태를, `POST /control`은 명령을 받습니다. 서버는 명령을 MQTT로 장치에 전달하고 **장치의 응답(ack)을 기다렸다가** HTTP 응답으로 돌려줍니다. "보냈다"가 아니라 "장치가 실행했다/거부했다/응답이 없다"를 호출자가 바로 알 수 있도록 하기 위해서입니다(200 / 422 / 504).
 
 ```mermaid
@@ -602,11 +603,11 @@ sequenceDiagram
     participant C as collector
 
     U->>SV: POST /control {"command":"stop"}
-    SV->>B: CONNECT, SUBSCRIBE gmsl/{id}/cmd/ack
-    SV->>B: PUBLISH gmsl/{id}/cmd (QoS 1) {"id":"api-…","command":"stop_recording"}
+    SV->>B: CONNECT, SUBSCRIBE video/control/ack
+    SV->>B: PUBLISH video/control (QoS 1) {"id":"api-…","command":"stop","deviceId":"…"}
     B->>C: PUBLISH (QoS 1)
     C->>C: CommandDispatcher → RecordingController.stopRecording()
-    C->>B: PUBLISH gmsl/{id}/cmd/ack {"id":"api-…","ok":true}
+    C->>B: PUBLISH video/control/ack {"id":"api-…","ok":true}
     B->>SV: ack (id가 일치할 때까지 대기, 최대 5 s)
     SV->>B: DISCONNECT
     SV-->>U: 200 {"deviceId","command","ack"}
@@ -685,7 +686,7 @@ SOLID를 목표로 삼지는 않았습니다. 인터페이스는 **테스트 대
 | 트리거 history 8 | V4L2 버퍼 큐 깊이(`VIDIOC_REQBUFS`) | — |
 | `SteadyClock` | 그대로 (V4L2와 같은 CLOCK_MONOTONIC). 다른 시계를 쓰는 드라이버는 `DeviceCamera`가 도착 시각으로 대신함(DEVLOG §15.3) | 없음 |
 | `X264Encoder` | Jetson이면 NVENC (`IVideoEncoder` 구현) | 새 클래스 |
-| `Simulated*Sensor` | I2C/SPI 드라이버 (`ISensorSource` 구현) | 새 클래스 |
+| `SimulatedSensorSource` | I2C/SPI 드라이버 (`ISensorSource` 구현) | 새 클래스 |
 
 실제 하드웨어에서 skew를 키우는 요인과 확인할 점:
 - 롤링 셔터 센서는 행마다 노출 시각이 다르므로 "노출 시작"의 정의를 센서·드라이버와 맞춰야 합니다.

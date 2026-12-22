@@ -9,8 +9,8 @@ info:
 
     Spec-first: this file is the contract. `status_server.py` implements it,
     and the C++ `StatusAggregator` produces `DeviceStatus` documents.
-    Control travels server -> device over MQTT (`gmsl/{deviceId}/cmd`, ack on
-    `gmsl/{deviceId}/cmd/ack`), so devices behind NAT need no inbound port.
+    Control travels server -> device over MQTT (`video/control` with the `deviceId` in
+    the message, ack on `video/control/ack`), so devices behind NAT need no inbound port.
 servers:
   - url: http://localhost:8080
 paths:
@@ -305,10 +305,10 @@ components:
       required: [deviceId, command, ack]
       properties:
         deviceId: { type: string }
-        command: { type: string, description: command name sent to the device, example: stop_recording }
+        command: { type: string, description: command name sent to the device, example: stop }
         ack:
           type: object
-          description: The device's reply on gmsl/{deviceId}/cmd/ack
+          description: The device's reply on video/control/ack
           properties:
             id: { type: string }
             command: { type: string }

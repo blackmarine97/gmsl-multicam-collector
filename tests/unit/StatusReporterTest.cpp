@@ -70,6 +70,17 @@ TEST(StatusReporter, BacksOffExponentiallyAndRecovers) {
     EXPECT_EQ(r.stats().consecutiveFailures, 0u);
 }
 
+/// The server can answer GET /status and route POST /control only for a device it has heard from.
+TEST(StatusReporter, FirstReportDoesNotWaitForAWholeInterval) {
+    CountingProvider provider;
+    FakeHttp http;
+    StatusReporter r(provider, http, "/s", 20s);
+    r.start();
+    std::this_thread::sleep_for(StatusReporter::kFirstReportDelay + 500ms);
+    EXPECT_EQ(http.count(), 1u) << "one early report, then the normal interval";
+    r.stop();
+}
+
 TEST(StatusReporter, PeriodicImmediateAndFinalReports) {
     CountingProvider provider;
     FakeHttp http;

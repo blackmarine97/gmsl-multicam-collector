@@ -7,7 +7,7 @@ developer machine, in CI and in the python:3.12-slim Docker image.
 Storage: in-memory ring buffer per device + append-only JSONL file
 (STATUS_DATA_DIR/<deviceId>.jsonl) so reports survive a restart for analysis.
 
-Control: POST /control is forwarded to the device over MQTT (gmsl/<deviceId>/cmd)
+Control: POST /control is forwarded to the device over MQTT (video/control)
 and answered with the device's ack, when the server is given a broker (--mqtt-host).
 """
 from __future__ import annotations
@@ -35,10 +35,6 @@ ROUTE_STATUS = re.compile(rf"^/api/v1/devices/(?P<id>{DEVICE_ID})/status$")
 ROUTE_LATEST = re.compile(rf"^/api/v1/devices/(?P<id>{DEVICE_ID})/status/latest$")
 ROUTE_HISTORY = re.compile(rf"^/api/v1/devices/(?P<id>{DEVICE_ID})/status/history$")
 ROUTE_CONTROL = re.compile(rf"^/api/v1/devices/(?P<id>{DEVICE_ID})/control$")
-
-# The assignment's start/stop map onto the collector's own command names; any other
-# collector command (set_fps, force_keyframe, ...) passes through unchanged.
-COMMAND_ALIASES = {"start": "start_recording", "stop": "stop_recording"}
 
 # The three sections of the assignment's status example. Everything else the collector
 # sends is optional, but checked when present.
@@ -265,7 +261,7 @@ def make_handler(store: StatusStore, quiet: bool, auth_token: str | None, mqtt: 
             device = self._resolve_device(path_device or body.get("deviceId"))
             if device is None:
                 return None
-            command = COMMAND_ALIASES.get(body["command"], body["command"])
+            command = body["command"]
             try:
                 ack = mqtt_control.send_command(mqtt, device, command, body.get("params"))
             except AckTimeout as e:
@@ -305,10 +301,13 @@ def main() -> None:
     parser.add_argument("--mqtt-port", type=int, default=int(os.environ.get("STATUS_MQTT_PORT", "1883")))
     parser.add_argument("--mqtt-username", default=os.environ.get("STATUS_MQTT_USERNAME"))
     parser.add_argument("--mqtt-password", default=os.environ.get("STATUS_MQTT_PASSWORD"))
+    parser.add_argument("--mqtt-control-topic", default=os.environ.get("STATUS_MQTT_CONTROL_TOPIC", "video/control"),
+                        help="topic POST /control publishes to; {deviceId} is replaced by the device")
     parser.add_argument("--control-timeout", type=float, default=float(os.environ.get("STATUS_CONTROL_TIMEOUT", "5")),
                         help="seconds to wait for the device's ack")
     args = parser.parse_args()
-    mqtt = (MqttSettings(args.mqtt_host, args.mqtt_port, args.mqtt_username, args.mqtt_password, args.control_timeout)
+    mqtt = (MqttSettings(args.mqtt_host, args.mqtt_port, args.mqtt_username, args.mqtt_password, args.control_timeout,
+                         args.mqtt_control_topic)
             if args.mqtt_host else None)
     server = make_server(args.host, args.port, Path(args.data_dir) if args.data_dir else None, args.quiet,
                          args.auth_token, args.tls_cert, args.tls_key, mqtt)

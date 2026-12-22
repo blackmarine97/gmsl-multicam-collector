@@ -80,10 +80,11 @@ bool StatusReporter::reportOnce() {
 }
 
 void StatusReporter::run() {
-    for (;;) {
+    for (bool first = true;; first = false) {
         {
             std::unique_lock lock(mutex_);
-            cv_.wait_for(lock, delayLocked(),[&] { return !running_ || immediate_; });
+            const auto delay = first ? std::min(kFirstReportDelay, interval_) : delayLocked();
+            cv_.wait_for(lock, delay, [&] { return !running_ || immediate_; });
             if (!running_) return;
             immediate_ = false;
         }

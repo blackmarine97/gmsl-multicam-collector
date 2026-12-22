@@ -36,9 +36,13 @@ void MqttControlChannel::attach() {
 void MqttControlChannel::handle(const mqtt::PublishMessage& message) {
     const bool shared = !shared_.control.empty() && message.topic == shared_.control;
     if (!shared && message.topic != commandTopic(deviceId_)) return;
-    received_.fetch_add(1);
 
     const auto parsed = parseControlCommand(shared ? normalizeSharedCommand(message.payload) : message.payload);
+    // Every collector on the broker hears the shared topic; the one addressed answers.
+    const auto* addressed = std::get_if<ControlCommand>(&parsed);
+    if (shared && addressed && !addressed->deviceId.empty() && addressed->deviceId != deviceId_) return;
+    received_.fetch_add(1);
+
     ControlCommand command;
     CommandResult result;
     if (const auto* error = std::get_if<std::string>(&parsed)) {

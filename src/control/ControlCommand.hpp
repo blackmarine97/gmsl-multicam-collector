@@ -13,11 +13,13 @@ namespace gmsl {
 
 /// Wire format (MQTT payload):
 ///   {"id": "req-42", "command": "set_fps", "params": {"fps": 25}}
-/// "id" and "params" are optional.
+/// "id", "params" and "deviceId" (who the command is for, on a topic several devices share)
+/// are optional.
 struct ControlCommand {
     std::string requestId;
     std::string name;
     nlohmann::json params = nlohmann::json::object();
+    std::string deviceId;  // empty: for whoever receives it
 };
 
 struct CommandResult {

@@ -2,9 +2,13 @@
 
 POST /control on the status server turns into one request/ack exchange:
 
-  1. CONNECT, SUBSCRIBE gmsl/<deviceId>/cmd/ack (QoS 1)  -- subscribe first so the ack cannot be missed
-  2. PUBLISH gmsl/<deviceId>/cmd (QoS 1) with {"id", "command", "params"}, wait for PUBACK
+  1. CONNECT, SUBSCRIBE video/control/ack (QoS 1)  -- subscribe first so the ack cannot be missed
+  2. PUBLISH video/control (QoS 1) with {"id", "command", "params", "deviceId"}, wait for PUBACK
   3. wait for the ack whose "id" matches, DISCONNECT
+
+video/control is the control topic the assignment names. Every collector on the broker hears
+it and only the one named in "deviceId" obeys. MqttSettings.control_topic can hold another
+topic, also a per-device one such as gmsl/{deviceId}/cmd.
 
 One short connection per command keeps the server stateless: there is no session
 to keep alive or to recover after a broker restart. Only what this exchange needs
@@ -36,14 +40,11 @@ class MqttSettings:
     username: str | None = None
     password: str | None = None
     timeout_sec: float = 5.0
+    control_topic: str = "video/control"  # may contain {deviceId}
 
 
-def command_topic(device_id: str) -> str:
-    return f"gmsl/{device_id}/cmd"
-
-
-def ack_topic(device_id: str) -> str:
-    return f"gmsl/{device_id}/cmd/ack"
+def command_topic(settings: MqttSettings, device_id: str) -> str:
+    return settings.control_topic.replace("{deviceId}", device_id)
 
 
 # --- encoding --------------------------------------------------------------------
@@ -137,7 +138,10 @@ def send_command(settings: MqttSettings, device_id: str, command: str, params: d
                  request_id: str | None = None) -> dict:
     """Publishes one command and returns the device's ack ({"id", "command", "ok", "message", "data"})."""
     request_id = request_id or f"api-{uuid.uuid4().hex[:12]}"
-    message = json.dumps({"id": request_id, "command": command, "params": params or {}}).encode()
+    message = json.dumps({"id": request_id, "command": command, "params": params or {},
+                          "deviceId": device_id}).encode()
+    topic_out = command_topic(settings, device_id)
+    topic_ack = topic_out + "/ack"
     deadline = time.monotonic() + settings.timeout_sec
 
     def remaining() -> float:
@@ -163,8 +167,8 @@ def send_command(settings: MqttSettings, device_id: str, command: str, params: d
             if body[1] != 0:
                 raise MqttError(f"broker refused the connection (CONNACK code {body[1]})")
 
-            sock.sendall(subscribe_packet(1, ack_topic(device_id), 1))
-            sock.sendall(publish_packet(command_topic(device_id), message, qos=1, packet_id=2))
+            sock.sendall(subscribe_packet(1, topic_ack, 1))
+            sock.sendall(publish_packet(topic_out, message, qos=1, packet_id=2))
             while True:
                 sock.settimeout(remaining())
                 kind, flags, body = read_packet(sock)
@@ -176,7 +180,7 @@ def send_command(settings: MqttSettings, device_id: str, command: str, params: d
                     topic, qos, packet_id, payload = parse_publish(flags, body)
                     if qos:
                         sock.sendall(puback_packet(packet_id))
-                    if topic != ack_topic(device_id):
+                    if topic != topic_ack:
                         continue
                     try:
                         ack = json.loads(payload)

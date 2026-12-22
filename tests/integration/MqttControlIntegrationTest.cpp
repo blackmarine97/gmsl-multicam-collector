@@ -228,6 +228,12 @@ TEST(MqttControlIntegration, SharedTopicsCarryStatusAndStartStop) {
     EXPECT_EQ(send(R"({"command":"start"})")["ok"], true);
     EXPECT_TRUE(app.control().isRecording());
     EXPECT_EQ(send("launch")["ok"], false);
+
+    // POST /control names the device: the others on the topic neither obey nor answer.
+    EXPECT_TRUE(send(R"({"command":"stop","deviceId":"another-rig"})").is_null());
+    EXPECT_TRUE(app.control().isRecording());
+    EXPECT_EQ(send(R"({"command":"stop","deviceId":"rig3"})")["ok"], true);
+    EXPECT_FALSE(app.control().isRecording());
     EXPECT_GE(app.status()["control"]["statusPublished"].get<int>(), 1);
     app.stop();
 }

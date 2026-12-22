@@ -21,7 +21,8 @@ struct SharedTopics {
 ///   subscribe  gmsl/<deviceId>/cmd         command JSON
 ///   publish    gmsl/<deviceId>/cmd/ack     result JSON (always, also on errors)
 ///   publish    gmsl/<deviceId>/online      "true" on connect, "false" on clean stop or as Will (retained)
-///   subscribe  video/control               command JSON, or just "start" / "stop"
+///   subscribe  video/control               command JSON, or just "start" / "stop"; with a "deviceId",
+///                                          only that device obeys
 ///   publish    video/control/ack           result JSON
 ///   publish    video/status                status JSON (retained), see publishStatus()
 class MqttControlChannel {

@@ -16,12 +16,7 @@ void RecordingDispatcher::onSyncedSet(const SyncedFrameSet& set) {
             recordingActive_ = false;
             LOG_INFO("recording", "stopped at set " << set.setId);
         }
-        if (timeline_) timeline_->advance(set.referenceTsNs);
-        return;
-    }
-    if (maxSkewNs_ && set.skewNs > *maxSkewNs_) {
-        // Before the scheduler sees it, so a segment never starts with a set that has no frames.
-        skippedSets_.fetch_add(1);
+        segment_.reset();
         if (timeline_) timeline_->advance(set.referenceTsNs);
         return;
     }
@@ -36,6 +31,13 @@ void RecordingDispatcher::onSyncedSet(const SyncedFrameSet& set) {
         if (timeline_) timeline_->segmentStarted(assignment.index, assignment.segmentStartNs);
     }
     if (timeline_) timeline_->advance(set.referenceTsNs);
+    segment_ = assignment.index;
+
+    // Only the frames are left out: files still split on time if every set is skipped.
+    if (maxSkewNs_ && set.skewNs > *maxSkewNs_) {
+        skippedSets_.fetch_add(1);
+        return;
+    }
 
     const bool forceKey = keyframeRequested_.exchange(false);
     for (std::size_t ch = 0; ch < set.frames.size() && ch < recorders_.size(); ++ch) {

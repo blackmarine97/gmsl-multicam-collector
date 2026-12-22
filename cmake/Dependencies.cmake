@@ -30,6 +30,24 @@ else()
     message(STATUS "libcurl not found (libcurl4-openssl-dev): status reports use cpp-httplib")
 endif()
 
+# --- OpenCV (webcam input through cv::VideoCapture) ------------------------------
+# Optional: without it ffmpeg reads the webcam. Looked up by file, as the three
+# modules can be installed without the package that holds OpenCVConfig.cmake.
+find_path(OPENCV_INCLUDE_DIR opencv2/videoio.hpp PATH_SUFFIXES opencv4)
+set(OPENCV_LIBRARIES)
+foreach(module videoio imgproc core)
+    find_library(OPENCV_${module}_LIBRARY opencv_${module})
+    list(APPEND OPENCV_LIBRARIES ${OPENCV_${module}_LIBRARY})
+endforeach()
+if(OPENCV_INCLUDE_DIR AND OPENCV_videoio_LIBRARY AND OPENCV_imgproc_LIBRARY AND OPENCV_core_LIBRARY)
+    message(STATUS "OpenCV found: webcams use cv::VideoCapture (${OPENCV_videoio_LIBRARY})")
+    add_library(gmsl_opencv INTERFACE)
+    target_include_directories(gmsl_opencv SYSTEM INTERFACE ${OPENCV_INCLUDE_DIR})
+    target_link_libraries(gmsl_opencv INTERFACE ${OPENCV_LIBRARIES})
+else()
+    message(STATUS "OpenCV not found (libopencv-videoio-dev libopencv-imgproc-dev): webcams use ffmpeg")
+endif()
+
 # --- cpp-httplib (HTTP status reporting client; test server) ----------------
 find_package(httplib 0.14 QUIET)
 if(NOT httplib_FOUND)

@@ -156,6 +156,8 @@ TEST(SegmentRetention, PreviousRunsAreDeletedFirstAndCountTowardsTheLimit) {
 TEST(SegmentRetention, SensorFilesGoWithTheirSegmentNumber) {
     Fixture f("gmsl_retention_sensors");
     fs::create_directories(f.root / "sensors");
+    fs::create_directories(f.root / "sync");
+    for (const char* name : {"sync_log_seg000000.csv", "sync_log_seg000001.csv"}) std::ofstream(f.root / "sync" / name) << "x";
     for (const char* name : {"temp0_seg000000.csv", "imu0_seg000000.csv", "temp0_seg000001.csv",
                              "imu0_seg000001.csv", "temp0_seg000002.csv", "notes.txt", "temp0_segX.csv"})
         std::ofstream(f.root / "sensors" / name) << "x";
@@ -170,12 +172,14 @@ TEST(SegmentRetention, SensorFilesGoWithTheirSegmentNumber) {
 
     EXPECT_FALSE(f.exists("sensors/temp0_seg000000.csv"));
     EXPECT_FALSE(f.exists("sensors/imu0_seg000000.csv"));
+    EXPECT_FALSE(f.exists("sync/sync_log_seg000000.csv"));
+    EXPECT_TRUE(f.exists("sync/sync_log_seg000001.csv"));
     EXPECT_TRUE(f.exists("sensors/temp0_seg000001.csv")) << "belongs to a segment that is kept";
     EXPECT_TRUE(f.exists("sensors/imu0_seg000001.csv"));
     EXPECT_TRUE(f.exists("sensors/temp0_seg000002.csv"));
     EXPECT_TRUE(f.exists("sensors/notes.txt")) << "only <id>_seg<N>.csv files are touched";
     EXPECT_TRUE(f.exists("sensors/temp0_segX.csv"));
-    EXPECT_EQ(SegmentRetention::removeSensorFilesUpTo(f.root, 1), 2u);
+    EXPECT_EQ(SegmentRetention::removeSegmentCsvUpTo(f.root / "sensors", 1), 2u);
 }
 
 TEST(SegmentRetention, PreviousRunManifestCannotPointOutsideItsRun) {

@@ -16,15 +16,14 @@ struct LiveSourceConfig {
     int height{1080};
     std::string ffmpegPath{"ffmpeg"};
     int fps{30};              // webcam: rate asked of the camera
-    std::string inputFormat;  // webcam: -input_format (e.g. mjpeg); empty = the camera's default
+    std::string inputFormat;  // webcam: pixel format (e.g. mjpeg); empty = the camera's default
 };
 
-/// A live input decoded by ffmpeg: a capture thread, I420 conversion, and
-/// reconnect on failure, all from DeviceCamera. Subclasses only say how ffmpeg
-/// opens their kind of input.
+/// A live input: a capture thread, I420 conversion, and reconnect on failure, all
+/// from DeviceCamera. Subclasses only choose the device that opens their kind of input.
 ///
-/// Live inputs run on their own clocks: nothing triggers them together, and the
-/// capture timestamp is when a frame arrived. Several live channels are therefore
+/// Live inputs run on their own clocks: nothing triggers them together, and network
+/// frames are stamped when they arrive. Several live channels are therefore
 /// matched in software only and do not meet the 2 ms sync of a shared FSYNC.
 class LiveVideoSource : public IVideoSource {
 public:
@@ -37,20 +36,25 @@ public:
     CameraStats stats() const override { return camera_.stats(); }
 
 protected:
-    LiveVideoSource(const LiveSourceConfig& config, std::vector<std::string> inputArgs, const IClock& clock,
-                    std::shared_ptr<FrameBufferPool> pool, std::unique_ptr<IVideoDevice> device);
+    LiveVideoSource(const LiveSourceConfig& config, PixelFormat format, std::unique_ptr<IVideoDevice> device,
+                    const IClock& clock, std::shared_ptr<FrameBufferPool> pool);
 
 private:
     DeviceCamera camera_;
 };
 
-/// A USB/UVC webcam through V4L2 (/dev/videoN).
+/// A USB/UVC webcam (/dev/videoN) through OpenCV's VideoCapture. A build without
+/// OpenCV reads it with ffmpeg instead.
 class WebcamVideoSource final : public LiveVideoSource {
 public:
-    /// `device` replaces ffmpeg in tests.
+    /// `device` replaces the camera in tests; it delivers NV12.
     WebcamVideoSource(const LiveSourceConfig& config, const IClock& clock, std::shared_ptr<FrameBufferPool> pool,
                       std::unique_ptr<IVideoDevice> device = nullptr);
+    /// ffmpeg's arguments, for the build without OpenCV.
     static std::vector<std::string> inputArgs(const LiveSourceConfig& config);
+    /// The V4L2 FOURCC of a format name (mjpeg -> MJPG, yuyv422 -> YUYV); four letters
+    /// are taken as they are, in upper case. Throws std::invalid_argument for others.
+    static std::string fourcc(const std::string& format);
 };
 
 /// A network stream: rtsp://, rtmp://, http(s)://, udp://, srt:// ... (whatever ffmpeg reads).

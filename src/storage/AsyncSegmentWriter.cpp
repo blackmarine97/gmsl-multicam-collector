@@ -51,7 +51,8 @@ void AsyncSegmentWriter::close() {
     std::future<void> closed = done->get_future();
     if (queue_.push(Close{std::move(done)}) != PushResult::Ok)
         throw std::runtime_error("storage thread stopped before the segment was closed");
-    closed.get();  // the segment is on disk, or this throws what went wrong
+    closed.get();         // the storage thread is done with this segment
+    throwPendingError();  // it is on disk, or this throws what went wrong
 }
 
 void AsyncSegmentWriter::run() {
@@ -85,12 +86,9 @@ void AsyncSegmentWriter::run() {
             } catch (...) {
                 keepFirstError();
             }
-            std::exception_ptr error;
-            {
-                std::lock_guard lock(errorMutex_);
-                error = std::exchange(error_, nullptr);
-            }
-            error ? c->done->set_exception(error) : c->done->set_value();
+            // An error waits in error_ for close() to take. By now this thread holds no reference
+            // to it, so the caller alone owns, reads and frees the exception.
+            c->done->set_value();
         }
     }
 }

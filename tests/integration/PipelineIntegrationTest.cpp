@@ -10,6 +10,7 @@
 
 #include "app/Application.hpp"
 #include "support/H264Inspector.hpp"
+#include "support/SyncLog.hpp"
 
 using namespace gmsl;
 using namespace std::chrono_literals;
@@ -28,6 +29,13 @@ std::vector<std::vector<std::string>> readCsv(const std::filesystem::path& path)
         if (!line.empty() && line.back() == ',') cells.emplace_back();
         rows.push_back(std::move(cells));
     }
+    return rows;
+}
+
+std::vector<std::vector<std::string>> readSyncLog(const std::filesystem::path& run) {
+    std::vector<std::vector<std::string>> rows;
+    for (const auto& file : gmsl::test::syncLogFiles(run))
+        for (auto& row : readCsv(file)) rows.push_back(std::move(row));
     return rows;
 }
 
@@ -69,7 +77,7 @@ TEST(PipelineIntegration, FourChannelsSynchronizedEncodedAndSegmented) {
     }
 
     // (1) Sync evidence: recompute skew from raw per-channel timestamps.
-    const auto syncRows = readCsv(out / "sync_log.csv");
+    const auto syncRows = readSyncLog(out);
     ASSERT_FALSE(syncRows.empty());
     for (const auto& row : syncRows) {
         if (row[2] != "1") continue;  // only complete sets carry the 2 ms guarantee
@@ -96,6 +104,15 @@ TEST(PipelineIntegration, FourChannelsSynchronizedEncodedAndSegmented) {
         ASSERT_GE(nals.size(), 3u) << row[2];
         EXPECT_EQ(nals[0], 7);
         EXPECT_EQ(nals[1], 8);
+    }
+    // The sync log splits with the video: file N lists exactly the sets of segment N.
+    EXPECT_EQ(gmsl::test::syncLogFiles(out).size(), firstSetBySegment.size());
+    for (const auto& [segment, firstSets] : firstSetBySegment) {
+        char name[64];
+        std::snprintf(name, sizeof(name), "sync/sync_log_seg%06llu.csv", static_cast<unsigned long long>(segment));
+        const auto rows = readCsv(out / name);
+        ASSERT_FALSE(rows.empty()) << name;
+        EXPECT_EQ(rows.front()[0], *firstSets.begin()) << name;
     }
     EXPECT_EQ(perChannel.size(), 4u);
     for (const auto& [ch, count] : perChannel) EXPECT_GE(count, 3) << "channel " << ch;
@@ -126,6 +143,8 @@ TEST(PipelineIntegration, StopRecordingClosesSegmentsWhileCaptureContinues) {
     const auto rows = readCsv(app.runDirectory() / "segments.csv");
     EXPECT_EQ(rows.size(), 8u);
     EXPECT_GT(app.syncReport().sets, 45u) << "capture keeps running while not recording";
+    EXPECT_EQ(gmsl::test::syncLogFiles(app.runDirectory()).size(), 2u);
+    EXPECT_LT(gmsl::test::syncLogLines(app.runDirectory()).size(), app.syncReport().sets) << "only recorded sets";
 }
 
 /// Regression: a restart used to number segments from 0 again in the same directory
@@ -145,14 +164,14 @@ TEST(PipelineIntegration, RestartKeepsThePreviousRecording) {
     };
     const auto first = record();
     const std::string video = content(first / "ch0/ch0_seg000000.h264");
-    const std::string log = content(first / "sync_log.csv");
+    const std::string log = content(first / "sync/sync_log_seg000000.csv");
     ASSERT_FALSE(video.empty());
     ASSERT_FALSE(log.empty());
 
     const auto second = record();
     EXPECT_NE(first, second);
     EXPECT_EQ(content(first / "ch0/ch0_seg000000.h264"), video);
-    EXPECT_EQ(content(first / "sync_log.csv"), log);
+    EXPECT_EQ(content(first / "sync/sync_log_seg000000.csv"), log);
     EXPECT_TRUE(std::filesystem::exists(second / "ch0/ch0_seg000000.h264"));
 }
 
@@ -173,7 +192,7 @@ TEST(PipelineIntegration, DropOutOfSpecEncodesOnlySetsWithinTheLimit) {
         outOfSpec = app.syncReport().outOfSpecSets;
     }
     std::map<std::string, bool> withinLimit;  // set id -> verdict of the raw timestamps
-    for (const auto& row : readCsv(out / "sync_log.csv")) {
+    for (const auto& row : readSyncLog(out)) {
         long long lo = LLONG_MAX, hi = LLONG_MIN;
         for (std::size_t ch = 0; ch < 4; ++ch) {
             if (row[5 + ch].empty()) continue;

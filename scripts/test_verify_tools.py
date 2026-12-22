@@ -22,13 +22,14 @@ def run(script: str, *args: str) -> tuple[int, str]:
 
 def write_run(root: Path, fps: float, sets: int = 12, with_segments: bool = True,
               config_fps: tuple[float, float] | None = None, gaps_ms: list[float] | None = None) -> None:
-    """A two-channel run: sync_log.csv, optionally segments with their frame files."""
+    """A two-channel run: a sync log, optionally segments with their frame files."""
     period = int(1e9 / fps)
     gaps = [int(g * 1e6) for g in gaps_ms] if gaps_ms else [period]  # repeated as needed
     stamps = [(i, 1_000_000_000 + sum(gaps[k % len(gaps)] for k in range(i))) for i in range(sets)]
     lines = ["set_id,reference_ts_ns,complete,skew_us,ch0_ts_ns,ch1_ts_ns"]
     lines += [f"{sid},{ts},1,100.000,{ts},{ts + 100_000}" for sid, ts in stamps]
-    (root / "sync_log.csv").write_text("\n".join(lines) + "\n")
+    (root / "sync").mkdir()
+    (root / "sync" / "sync_log_seg000000.csv").write_text("\n".join(lines) + "\n")
 
     manifest = ["channel,index,file,frames,bytes,first_capture_ts_ns,last_capture_ts_ns,first_set_id,last_set_id,"
                 "starts_with_keyframe"]
@@ -52,6 +53,18 @@ class VerifySync(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
+
+    def test_a_run_with_one_unsplit_log_still_passes(self) -> None:
+        write_run(self.root, fps=30)
+        (self.root / "sync" / "sync_log_seg000000.csv").rename(self.root / "sync_log.csv")
+        self.assertEqual(run("verify_sync.py", self.root)[0], 0)
+
+    def test_a_log_split_apart_from_the_video_fails(self) -> None:
+        write_run(self.root, fps=30)
+        (self.root / "sync" / "sync_log_seg000000.csv").rename(self.root / "sync" / "sync_log_seg000001.csv")
+        code, text = run("verify_sync.py", self.root)
+        self.assertEqual(code, 1, text)
+        self.assertIn("[FAIL] frame files agree with sync log", text)
 
     def test_a_complete_run_passes(self) -> None:
         write_run(self.root, fps=30)

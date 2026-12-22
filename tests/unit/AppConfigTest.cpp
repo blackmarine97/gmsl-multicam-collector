@@ -186,3 +186,10 @@ TEST(AppConfig, LiveInputsGetLongerHealthDefaults) {
     EXPECT_EQ(chosen.health.stallTimeoutMs, 800.0) << "an explicit value wins";
     EXPECT_EQ(AppConfig::fromJson({{"video", {{"backend", "file"}}}}).health.stallTimeoutMs, 500.0);
 }
+
+TEST(AppConfig, DropOutOfSpecIsOffByDefaultAndReadFromTheFile) {
+    EXPECT_FALSE(AppConfig::fromJson(nlohmann::json::object()).sync.dropOutOfSpec);
+    const auto c = AppConfig::fromJson({{"sync", {{"dropOutOfSpec", true}}}});
+    EXPECT_TRUE(c.sync.dropOutOfSpec);
+    EXPECT_TRUE(AppConfig::fromJson(c.toJson()).sync.dropOutOfSpec) << "kept in config_used.json";
+}

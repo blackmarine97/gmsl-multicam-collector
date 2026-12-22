@@ -206,6 +206,7 @@ classDiagram
     class RecordingDispatcher {
         +setRecording(bool)
         +requestKeyframe()
+        +dropSetsAbove(maxSkew)
     }
     ISyncedSetListener <|.. SyncMonitor
     ISyncedSetListener <|.. SyncCsvLogger
@@ -246,6 +247,18 @@ classDiagram
     H264SegmentFileWriter --> SegmentManifest
     ChannelRecorder *-- IVideoEncoder
     ChannelRecorder *-- ISegmentWriter
+    class AsyncSegmentWriter {
+        -BoundedQueue~Op~ queue_
+    }
+    ISegmentWriter <|.. AsyncSegmentWriter
+    AsyncSegmentWriter *-- ISegmentWriter : 저장 스레드에서 호출
+    class StageThread {
+        +start(body)
+        +join()
+        +finished() shared_future~void~
+    }
+    SyncStage *-- StageThread
+    ChannelRecorder *-- StageThread
 ```
 
 ### 4.2 제어 · 네트워크 · 조립
@@ -395,6 +408,15 @@ push(frame):
 - `matchWindow < 주기/2`를 설정 검증에서 강제합니다(30 fps면 < 16.7 ms). 그래야 한 윈도에 같은 채널 프레임이 두 장 들어올 수 없습니다.
 - `maxWait`(100 ms)는 최대 전송 지연(15 ms)보다 커야 합니다. 이것도 설정 검증에서 강제합니다. 이 값은 "결측 판정까지의 지연"과 "늦게 도착한 프레임을 살릴 확률" 사이의 트레이드오프입니다.
 - **결측을 빨리 판정**합니다. 빠진 채널 큐에 이미 다음 프레임이 있으면 기다리지 않고 바로 부분 세트를 내보냅니다. 그래서 링크 손실이 있어도 파이프라인 지연이 maxWait만큼 늘지 않습니다.
+
+**타임스탬프 검증과 인코딩의 순서**: 프레임은 `FrameSynchronizer`가 세트로 묶어 skew를 판정한 다음에만 인코더로 갑니다. 판정하지 않은 프레임이 인코딩되는 경로는 없습니다. 2 ms를 넘은 세트를 어떻게 할지는 설정입니다.
+
+| `sync.dropOutOfSpec` | 동작 | 고르는 경우 |
+|---|---|---|
+| `false` (기본) | 녹화하고 위반으로 기록(`outOfSpecSets`, `sync_log.csv`) | 버린 영상은 되돌릴 수 없지만, 위반 기록이 있으면 나중에 골라낼 수 있습니다. 채널 하나의 타임스탬프가 어긋났을 때 정상인 나머지 채널까지 잃지도 않습니다. |
+| `true` | 모든 채널에서 그 세트를 빼고 `skippedSets`로 셈 | 저장된 영상에 2 ms를 넘는 세트가 하나도 없어야 할 때 |
+
+버리는 판단은 세그먼트를 배정하기 전에 합니다. 그래야 프레임이 없는 세트가 새 세그먼트의 첫 세트가 되지 않습니다.
 
 **알고리즘 속성 테스트**: 프레임마다 무작위 지연(3~15 ms)을 붙여 도착 순서를 10가지로 섞고, `SyncStage`와 똑같이 도착 시각으로 `poll`을 불러도 결과 세트가 모두 같아야 합니다(`ResultIndependentOfArrivalInterleaving`).
 
@@ -561,6 +583,7 @@ sequenceDiagram
 | `.part`로 쓰고 닫을 때 rename | 기록 중인 파일을 완성된 세그먼트로 오인하지 않습니다(업로더 등 외부 소비자 보호). 쓰기나 닫기(MP4 인덱스 기록)가 실패한 세그먼트는 rename하지 않습니다. |
 | 시작할 때마다 새 폴더(`run_<UTC 시각>`)에 저장 | 다시 켜도 이전 녹화를 덮어쓰지 않습니다. 출력 폴더는 잠가서 수집기 두 대가 서로의 파일을 지우지 못하게 합니다. |
 | `segments.csv` 매니페스트는 줄마다 flush | 프로세스가 죽어도 이미 닫힌 세그먼트 목록은 남습니다. 버퍼 없이 한 행을 한 번에 쓰고, 실패한 행(디스크 부족)은 보관했다가 다음 행과 함께 씁니다. 실패한 스트림을 그대로 두면 이후 행이 모두 조용히 버려지기 때문입니다. |
+| `sync_log.csv`와 `segments.csv`는 실행당 한 파일 | 수집한 데이터(영상, 프레임별 시각 `.frames.csv`, 센서)는 모두 간격마다 나눕니다. 이 둘은 데이터가 아니라 실행 전체를 검증하는 기록이고, 세그먼트 경계를 넘어 비교해야 해서 나누지 않았습니다. 크기는 4채널 30 fps에서 시간당 약 8 MB입니다. |
 | `.frames.csv` + 형식 선택(`video.container`) | 기본은 raw `.h264`, 선택하면 MP4입니다(§15.2). 어느 쪽이든 프레임별 캡처 시각은 `.frames.csv`에 남습니다. |
 
 ## 9. 네트워크: HTTP·MQTT·OpenAPI
@@ -599,6 +622,8 @@ sequenceDiagram
 - C++ `StatusAggregator`가 이 스키마대로 문서를 만듭니다. C++ 통합 테스트와 Python 계약 테스트가 양쪽에서 필수 필드를 검사합니다.
 
 서버는 표준 라이브러리만으로 작성했습니다. pip 설치가 없어 개발 PC, CI, `python:3.12-slim` 이미지에서 똑같이 동작합니다. 장치별 링 버퍼(최근 1000건) + JSONL 파일 기록. 요청 본문 크기 상한, 경로·본문 deviceId 일치 검사(409)를 넣었습니다.
+
+보고의 필수 항목은 과제 예시의 세 섹션(`channel_status`, `sync_status`, `sensor_status`)뿐이고, 나머지는 있으면 형식을 검사합니다. `deviceId`가 없는 보고는 `unnamed` 장치로 저장합니다. 이름을 밝힌 장치가 있으면 `GET /status`와 `POST /control`은 `unnamed`를 후보에서 뺍니다. 시험 삼아 보낸 보고 하나 때문에 실제 수집기의 조회와 제어가 "장치가 여러 대"라며 거절되지 않게 하려는 것입니다.
 
 ### 9.3 MQTT 클라이언트를 직접 구현한 이유
 - 필요한 기능(CONNECT/Will, SUBSCRIBE, PUBLISH QoS 0/1, PUBACK, PING, 재접속)이 작고 명세가 명확합니다.
@@ -646,8 +671,9 @@ SOLID를 목표로 삼지는 않았습니다. 인터페이스는 **테스트 대
 | 어댑터 | x264(SPS/PPS/IDR, keyint, 강제 IDR), 파일 라이터(.part rename), HTTP 클라이언트 | 실제 라이브러리 사용 |
 | 통합 | 전체 파이프라인, FSYNC/free-run, HTTP, MQTT(재접속 포함), 실행 중 원격 제어 | 실제 스레드·TCP. 외부 프로세스 없이 `ctest`만으로 실행 |
 | 시스템 | 2MP×4×30fps 30초 | `run_demo.sh` + `verify_sync.py` + `inspect_h264.py` |
-| 스모크 | 수집기·서버를 실제 프로세스로 띄워 33개 항목 검사 | `scripts/smoke_test.py` |
+| 스모크 | 수집기·서버를 실제 프로세스로 띄워 39개 항목 검사 | `scripts/smoke_test.py` |
 | 실제 상대방 | Mosquitto(평문·TLS), HTTPS 서버, ffmpeg 디코딩 | `scripts/test_real_broker.sh`, CI |
+| 커버리지 | `src/`의 줄 91.0 % (gcov) | `scripts/coverage.py`. CI에서 85 % 아래면 실패 |
 | 메모리·동시성 결함 | 전체 스위트 | ASan+UBSan, TSan 빌드 (`run_tests.sh --sanitize`) |
 
 ## 13. 실제 하드웨어로 옮길 때
@@ -670,7 +696,7 @@ SOLID를 목표로 삼지는 않았습니다. 인터페이스는 **테스트 대
 ## 14. 한계와 개선 방향
 
 - **실제 하드웨어 미검증**: V4L2 경로는 카메라 없이 작성했습니다. 위쪽 로직은 가짜 장치로 시험했지만 ioctl 순서는 실제 드라이버로 확인하지 못했습니다.
-- **Docker 미실행**: 개발 환경에 Docker가 없습니다. Compose 전체 기동은 CI의 `docker-e2e` 작업이 대신 검증하도록 작성했고, Grafana 대시보드는 문법만 확인했습니다.
+- **Grafana 대시보드 미확인**: Compose 전체 기동은 Docker Desktop에서 직접, 그리고 CI의 `docker-e2e` 작업에서 확인했습니다. 대시보드는 문법만 확인했습니다.
 - **MP4 충돌 내성**: 인덱스(moov)를 닫을 때 쓰므로 비정상 종료 시 진행 중인 세그먼트는 재생할 수 없습니다. fragmented MP4로 해결할 수 있습니다. 내성이 중요하면 raw `.h264`를 쓰세요.
 - **설정 가능하지만 재시작이 필요한 값**: 브로커 주소, 해상도 등은 실행 중에 바꿀 수 없습니다.
 - **스레드 우선순위**: 실제 장치에서는 캡처·동기화 스레드에 `SCHED_FIFO`와 CPU 고정이 필요할 수 있습니다(권한 필요). 시뮬레이션에서는 트리거 history로 스케줄링 지연을 흡수합니다(DEVLOG §2).

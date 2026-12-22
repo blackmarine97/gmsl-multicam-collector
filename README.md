@@ -144,6 +144,12 @@ The collector reports its status to the server with `POST /status` every 20 s (`
 curl -s http://localhost:8080/status
 ```
 
+The three sections of the assignment's example are all a report needs. Without a `deviceId` it is stored as device `unnamed`, which does not get in the way of a running collector:
+
+```bash
+curl -s -X POST http://localhost:8080/status -H 'Content-Type: application/json' -d '{"channel_status":[{"id":0,"fps":28,"queue_length":5}],"sync_status":{"max_offset_ms":1.8,"locked":true},"sensor_status":{"temperature":24.5,"humidity":60.2,"acceleration":0.03}}'
+```
+
 Control through the server: `POST /control` publishes the command to the collector over MQTT and returns the collector's ack (`start` and `stop` start and stop recording; any command in the table below passes through by name):
 
 ```bash
@@ -210,6 +216,8 @@ The status document, over HTTP and MQTT alike, starts with the three sections of
 
 **Pass criterion**: for each set (the 4 channel frames belonging to one capture instant), `max(capture_ts) - min(capture_ts) ≤ 2 ms`.
 `capture_ts` is the sensor exposure time, not the host arrival time. Each channel adds a random 3–15 ms transport delay, so arrival order changes constantly, but the verdict is based on exposure time.
+
+The skew of every set is judged before its frames reach the encoders. A set over the limit is recorded and reported by default (`outOfSpecSets`, `within_spec` in `sync_log.csv`); with `"sync": {"dropOutOfSpec": true}` it is left out of the recording on every channel and counted in `sync.skippedSets`. `sync_log.csv` still lists it, so `verify_sync.py` still reports the violation.
 
 ### Option A: all in one (server + collector + verification)
 
@@ -280,10 +288,10 @@ scripts/run_tests.sh --sanitize
 
 | Suite | Count | Covers |
 |---|---|---|
-| C++ unit (`-L unit`) | 191 | Queue, buffer pool, histogram, sync algorithm (incl. an arrival-order-independence property test), sync window and `locked`, sensor files split at the video's segment boundaries, channel supervisor, MP4 muxer, retention, saved-file list, pixel formats, device camera (fake device), file/webcam/network sources (fake device, manual trigger), asynchronous segment writer (ordering, error hand-off, close waits), CSV sensor replay, Prometheus format, segment scheduler, MQTT codec (byte-exact against the spec), command parsing & dispatch, controller input validation, sensors, x264 (SPS/PPS/IDR), channel recorder, status reporter (backoff), config & CLI (incl. the 20–30 s report interval) |
-| C++ integration (`-L integration`) | 39 | Full pipeline (skew, splitting and bitstream verified from files), channel recovery after a link failure, metrics endpoint, missing V4L2 devices, FSYNC vs free-run, margin under 2× jitter, HTTP reporting (in-process server; capture unaffected when the server is down), MQTT (fake broker over real TCP: command & ack, reconnect & resubscribe, keep-alive, remote control of a running pipeline, `video/status` and `video/control`), libcurl client, real ffmpeg (decoding, sample files through the whole pipeline with zero partial sets, a live UDP stream; skipped without ffmpeg) |
+| C++ unit (`-L unit`) | 194 | Queue, buffer pool, histogram, sync algorithm (incl. an arrival-order-independence property test), sync window and `locked`, sensor files split at the video's segment boundaries, channel supervisor, MP4 muxer, retention, saved-file list, pixel formats, device camera (fake device), file/webcam/network sources (fake device, manual trigger), asynchronous segment writer (ordering, error hand-off, close waits), CSV sensor replay, Prometheus format, segment scheduler, MQTT codec (byte-exact against the spec), command parsing & dispatch, controller input validation, sensors, x264 (SPS/PPS/IDR), channel recorder, recording dispatcher (sets over the skew limit), stage threads (exceptions reach the owner), status reporter (backoff), config & CLI (incl. the 20–30 s report interval) |
+| C++ integration (`-L integration`) | 40 | Full pipeline (skew, splitting and bitstream verified from files), channel recovery after a link failure, metrics endpoint, missing V4L2 devices, FSYNC vs free-run, margin under 2× jitter, HTTP reporting (in-process server; capture unaffected when the server is down), MQTT (fake broker over real TCP: command & ack, reconnect & resubscribe, keep-alive, remote control of a running pipeline, `video/status` and `video/control`), libcurl client, real ffmpeg (decoding, sample files through the whole pipeline with zero partial sets, a live UDP stream, an HLS playlist, an RTSP camera that drops its connection; skipped without ffmpeg) |
 | Python tools | 9 | `scripts/test_verify_tools.py`: `verify_sync.py`, `inspect_h264.py` and `align_sensors.py` give the right verdict on synthetic runs (a log without video, a 60 fps run, a half-written manifest row, a limit for a sensor without data) |
-| Python | 27 | Status server contract tests (`server/test_status_server.py`): `POST /status`, `GET /status`, `POST /control` against an in-process MQTT broker that answers like the collector (ack matching, rejection, device offline, broker down), MQTT encoding |
+| Python | 30 | Status server contract tests (`server/test_status_server.py`): `POST /status` (incl. the assignment's example as printed), `GET /status`, `POST /control` against an in-process MQTT broker that answers like the collector (ack matching, rejection, device offline, broker down), MQTT encoding |
 | Python smoke | 39 checks | Whole system with real processes (`scripts/smoke_test.py`): starts the status server and collector as separate processes and checks exit codes, output files, `verify_sync.py`, `inspect_h264.py`, reports received by the server, `run_summary.json`, rejection of invalid config, graceful shutdown on SIGINT, MP4 output, the storage limit, and restarts keeping earlier recordings |
 | Real broker | 28 checks, 37 with TLS | `scripts/test_real_broker.sh` against real Mosquitto: commands, events, `video/status` and `video/control`, broker restart, Last Will, and `GET /status` / `POST /control` from the status server through the broker to a running collector; a TLS build adds MQTT over TLS and HTTPS, including rejected certificates and tokens |
 
@@ -293,7 +301,19 @@ The smoke test can also be run on its own (defaults: 4ch, 1920×1080, 30 fps, 8 
 python3 scripts/smoke_test.py --bin build/src/gmsl_collector
 ```
 
-All 230 C++ tests pass in Release (with and without TLS), **AddressSanitizer + UBSan** and **ThreadSanitizer** builds, with zero sanitizer reports. The GCC 11 TSan false positive on `condition_variable::wait_for` and its workaround are described in [DEVLOG §6](docs/DEVLOG.md#6-threadsanitizer가-경고-450개를-냈다-도구-버그-확인과-우회).
+All 234 C++ tests pass in Release (with and without TLS), **AddressSanitizer + UBSan** and **ThreadSanitizer** builds, with zero sanitizer reports. The GCC 11 TSan false positive on `condition_variable::wait_for` and its workaround are described in [DEVLOG §6](docs/DEVLOG.md#6-threadsanitizer가-경고-450개를-냈다-도구-버그-확인과-우회).
+
+**Coverage**: the C++ tests execute **91.0 %** of the 4,255 lines in `src/` (measured without libcurl, so its client is not included; `main.cpp` runs only in the smoke test and is not counted).
+
+| app | capture | codec | control | core | net | sensor | storage | sync |
+|---|---|---|---|---|---|---|---|---|
+| 89.0 % | 85.3 % | 89.2 % | 92.5 % | 93.2 % | 90.7 % | 96.1 % | 95.6 % | 96.1 % |
+
+The largest gap is `V4l2Device.cpp` (12.6 %), whose ioctl calls need a real camera. CI fails below 85 %. The script needs only GCC's `gcov`:
+
+```bash
+python3 scripts/coverage.py
+```
 
 All tests run with `ctest` alone — no external broker or server. The MQTT integration tests use an in-process broker (`tests/support/FakeMqttBroker`) that speaks real MQTT 3.1.1 over TCP.
 
@@ -323,10 +343,10 @@ src/
   control/   command parsing, dispatcher, recording command handlers (transport-agnostic)
   net/       TCP socket, MQTT codec & client, MQTT control channel, HTTP clients (libcurl, cpp-httplib), status reporter
   app/       config, CLI, RecordingController, StatusAggregator, Application (composition root), main
-tests/       unit/, integration/, support/ (fake broker, fake video device, NAL parser)
+tests/       unit/, integration/, support/ (fake MQTT broker, fake RTSP camera, fake video device, NAL parser)
 server/      openapi.yaml, status_server.py, Dockerfile, contract tests
 scripts/     verify_sync.py, inspect_h264.py, smoke_test.py, test_real_broker.sh, preview_mosaic.py,
-             align_sensors.py, make_sample_inputs.py, run_demo.sh, run_tests.sh, send_command.sh
+             align_sensors.py, make_sample_inputs.py, coverage.py, run_demo.sh, run_tests.sh, send_command.sh
 docker/      Mosquitto, Prometheus and Grafana configuration
 ```
 
@@ -419,4 +439,4 @@ python3 scripts/align_sensors.py output --max-dt-ms imu0=10
 `preview_mosaic.py` tiles one segment of every channel into a video; the white boxes move in step, so sync is visible. `align_sensors.py` attaches the nearest sample of each sensor to every frame set.
 
 ### Continuous integration
-[.github/workflows/ci.yml](.github/workflows/ci.yml) builds with Ubuntu packages and runs all tests, the smoke test, the real broker test, decoding with ffmpeg, a TLS build, ASan and TSan builds, and the Docker stack end to end.
+[.github/workflows/ci.yml](.github/workflows/ci.yml) builds with Ubuntu packages and runs all tests, the smoke test, the real broker test, decoding with ffmpeg, a TLS build, ASan and TSan builds, the coverage measurement, and the Docker stack end to end.

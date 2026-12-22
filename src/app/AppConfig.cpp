@@ -96,7 +96,7 @@ AppConfig AppConfig::fromJson(const nlohmann::json& j) {
                        "webcamFormat"});
     rejectUnknownKeys(section(j, "simulation"), "simulation.",
                       {"jitterStdUs", "maxSensorOffsetUs", "latencyMinMs", "latencyMaxMs", "dropProbability", "freeRunPpm", "seed"});
-    rejectUnknownKeys(section(j, "sync"), "sync.", {"maxSkewMs", "matchWindowMs", "maxWaitMs"});
+    rejectUnknownKeys(section(j, "sync"), "sync.", {"maxSkewMs", "matchWindowMs", "maxWaitMs", "dropOutOfSpec"});
     rejectUnknownKeys(section(j, "sensors"), "sensors.", {"enabled", "temperatureHz", "humidityHz", "accelerometerHz", "source",
                                                           "temperatureCsv", "humidityCsv", "accelerationCsv", "loop"});
     rejectUnknownKeys(section(j, "status"), "status.", {"enabled", "baseUrl", "intervalSec", "allowShortInterval", "timeoutMs",
@@ -149,6 +149,7 @@ AppConfig AppConfig::fromJson(const nlohmann::json& j) {
     read(y, "maxSkewMs", c.sync.maxSkewMs);
     read(y, "matchWindowMs", c.sync.matchWindowMs);
     read(y, "maxWaitMs", c.sync.maxWaitMs);
+    read(y, "dropOutOfSpec", c.sync.dropOutOfSpec);
 
     const auto& n = section(j, "sensors");
     read(n, "enabled", c.sensors.enabled);
@@ -241,7 +242,8 @@ nlohmann::json AppConfig::toJson() const {
           {"latencyMinMs", simulation.latencyMinMs}, {"latencyMaxMs", simulation.latencyMaxMs},
           {"dropProbability", simulation.dropProbability}, {"freeRunPpm", simulation.freeRunPpm},
           {"seed", simulation.seed}}},
-        {"sync", {{"maxSkewMs", sync.maxSkewMs}, {"matchWindowMs", sync.matchWindowMs}, {"maxWaitMs", sync.maxWaitMs}}},
+        {"sync", {{"maxSkewMs", sync.maxSkewMs}, {"matchWindowMs", sync.matchWindowMs}, {"maxWaitMs", sync.maxWaitMs},
+                  {"dropOutOfSpec", sync.dropOutOfSpec}}},
         {"sensors",
          {{"enabled", sensors.enabled}, {"temperatureHz", sensors.temperatureHz}, {"humidityHz", sensors.humidityHz},
           {"accelerometerHz", sensors.accelerometerHz}, {"source", sensors.source},

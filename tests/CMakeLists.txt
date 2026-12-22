@@ -36,6 +36,7 @@ add_executable(gmsl_unit_tests
     unit/SensorTest.cpp
     unit/X264EncoderTest.cpp
     unit/ChannelRecorderTest.cpp
+    unit/RecordingDispatcherTest.cpp
     unit/StatusReporterTest.cpp
     unit/AppConfigTest.cpp)
 target_link_libraries(gmsl_unit_tests PRIVATE gmsl_test_support GTest::gtest_main)

@@ -37,7 +37,9 @@
   "sync": {
     "maxSkewMs": 2.0,
     "matchWindowMs": 10,
-    "maxWaitMs": 100
+    "maxWaitMs": 100,
+    // true: sets over maxSkewMs are not encoded, on any channel. false: recorded and reported.
+    "dropOutOfSpec": false
   },
 
   "sensors": {

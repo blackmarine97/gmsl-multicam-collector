@@ -81,6 +81,15 @@ jobs:
           TSAN_OPTIONS: halt_on_error=1
         run: setarch "$(uname -m)" -R ctest --test-dir build --output-on-failure -j2 --timeout 240
 
+  coverage:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y $APT_BUILD ffmpeg
+      - name: Line coverage of the C++ tests
+        run: python3 scripts/coverage.py --min 85
+
   docker-e2e:
     runs-on: ubuntu-22.04
     steps:

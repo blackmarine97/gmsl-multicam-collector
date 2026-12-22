@@ -47,7 +47,10 @@ paths:
                 $ref: "#/components/schemas/Error"
     post:
       summary: Report the collector's status
-      description: Sent by the collector every 20-30 s. The device is the `deviceId` in the body.
+      description: |
+        Sent by the collector every 20-30 s. The device is the `deviceId` in the body; without one
+        the report is stored as device `unnamed`, which `GET /status` and `POST /control` pass over
+        when a named device has reported.
       operationId: postStatus
       requestBody:
         required: true
@@ -55,6 +58,13 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/DeviceStatus"
+            examples:
+              minimal:
+                summary: The assignment's example
+                value:
+                  channel_status: [{ id: 0, fps: 28, queue_length: 5 }]
+                  sync_status: { max_offset_ms: 1.8, locked: true }
+                  sensor_status: { temperature: 24.5, humidity: 60.2, acceleration: 0.03 }
       responses:
         "201":
           description: Accepted and stored
@@ -325,10 +335,11 @@ components:
         error: { type: string }
     DeviceStatus:
       type: object
-      required: [deviceId, timestamp, uptimeSec, state, video, sync, sensors, control]
+      required: [channel_status, sync_status, sensor_status]
       description: |
         `channel_status`, `sync_status` and `sensor_status` follow the status example of the
-        assignment field for field; `video`, `sync` and `sensors` carry the same data in detail.
+        assignment field for field and are all a report needs. `video`, `sync` and `sensors` carry
+        the same data in detail; the collector always sends every section.
       properties:
         channel_status:
           type: array
@@ -437,6 +448,7 @@ components:
         completeSets: { type: integer }
         partialSets: { type: integer }
         outOfSpecSets: { type: integer, description: complete sets with skew > threshold }
+        skippedSets: { type: integer, description: sets left out of the recording because of their skew (sync.dropOutOfSpec) }
         inSpecRatio: { type: number }
         meanSkewUs: { type: number }
         p50SkewUs: { type: integer }

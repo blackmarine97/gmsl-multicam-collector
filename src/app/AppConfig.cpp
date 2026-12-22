@@ -297,7 +297,7 @@ void AppConfig::validate() const {
         require(std::none_of(video.inputs.begin(), video.inputs.end(), [](const std::string& s) { return s.empty(); }),
                 "video.inputs must not be empty");
         require(!video.ffmpegPath.empty(), "video.ffmpegPath must not be empty");
-        // A plain name: it is one ffmpeg argument and must not read as an option.
+        // A plain name: it is one argument when ffmpeg reads the webcam and must not read as an option.
         require(std::all_of(video.webcamFormat.begin(), video.webcamFormat.end(),
                             [](unsigned char ch) { return std::isalnum(ch) || ch == '_'; }),
                 "video.webcamFormat must be a format name such as 'mjpeg', or empty");

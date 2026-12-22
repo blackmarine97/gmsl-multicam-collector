@@ -8,7 +8,8 @@ namespace gmsl {
 
 /// Formats GMSL capture drivers commonly deliver. Everything is converted to the
 /// pipeline's I420. UYVY is the usual output of a GMSL sensor with an on-board ISP.
-enum class PixelFormat { Uyvy, Yuyv, Nv12 };
+/// I420 (no padding between lines) comes from OpenCV, which converts by itself.
+enum class PixelFormat { Uyvy, Yuyv, Nv12, I420 };
 
 const char* toString(PixelFormat format);
 /// Throws std::invalid_argument for an unknown name.

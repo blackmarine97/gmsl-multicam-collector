@@ -31,7 +31,7 @@
 | libx264 H.264 인코딩 | `IVideoEncoder` ← `X264Encoder`(pimpl). 채널당 인코더 스레드 1개 | §8 |
 | 정해진 간격마다 파일 분할 | `SegmentScheduler`가 세트 단위로 분할 결정 → 모든 채널이 같은 세트에서 분할. 세그먼트마다 인코더를 새로 열어 SPS/PPS/IDR로 시작 | §8 |
 | 온도·습도·가속도 수집 | `ISensorSource` 구현 3종, EDF 스케줄러 1스레드(`SensorSampler`), 비동기 기록(`SensorRecorder`). 영상과 같은 시계 사용. 센서 파일은 영상 세그먼트 경계(`SegmentTimeline`)에서 나뉘어 같은 번호를 가짐 | `sensor/` |
-| 영상 입력 (`IVideoSource`) | 시뮬레이터, V4L2, 녹화 파일(`FileVideoSource`), 웹캠(`WebcamVideoSource`), 네트워크 스트림(`NetworkStreamVideoSource`). 파일·웹캠·네트워크는 ffmpeg 자식 프로세스로 디코딩 | §16 |
+| 영상 입력 (`IVideoSource`) | 시뮬레이터, V4L2, 녹화 파일(`FileVideoSource`), 웹캠(`WebcamVideoSource`), 네트워크 스트림(`NetworkStreamVideoSource`). 파일·네트워크는 ffmpeg 자식 프로세스로, 웹캠은 OpenCV `VideoCapture`로 읽음 | §16 |
 | 센서 입력 (`ISensorSource`) | 시뮬레이터, CSV 재생(`CsvSensorSource`) | §16 |
 | HTTP POST 상태 보고 | `StatusReporter` → `IHttpClient`(libcurl, 없으면 cpp-httplib). 주기 보고 + 즉시 보고 + 지수 백오프 | §9, §16 |
 | MQTT 제어 명령 수신 | MQTT 3.1.1 클라이언트 직접 구현(코덱/전송 분리), `CommandDispatcher` + 명령별 핸들러 | §9 |
@@ -65,7 +65,7 @@ flowchart LR
     Q1 --> S
 
     S -->|SyncedFrameSet| M[SyncMonitor<br/>skew 통계]
-    S -->|SyncedFrameSet| L[SyncCsvLogger<br/>sync_log.csv]
+    S -->|SyncedFrameSet| L[SyncCsvLogger<br/>sync/sync_log_segN.csv]
     S -->|SyncedFrameSet| D[RecordingDispatcher<br/>녹화 on/off · 세그먼트 번호 · IDR 요청]
 
     subgraph Encode["인코딩·저장 (채널당 스레드)"]
@@ -107,7 +107,7 @@ flowchart LR
 | MQTT I/O | 1 | 수신·keep-alive·재접속 | `poll(200 ms)` |
 | main | 1 | 시작·종료·주기 로그 | `sleep_for(100 ms)` |
 
-파일·웹캠·네트워크 입력을 쓰면 카메라 스레드 대신 채널마다 입력 스레드 1개와 ffmpeg 자식 프로세스 1개가 생깁니다(§16.1).
+파일·네트워크 입력을 쓰면 카메라 스레드 대신 채널마다 입력 스레드 1개와 ffmpeg 자식 프로세스 1개가 생깁니다. 웹캠은 입력 스레드에서 OpenCV로 읽습니다(§16.1).
 
 모든 스레드는 소유 객체의 `start()`/`stop()`이 관리하고, 소멸자도 `stop()`을 부릅니다(RAII). 그래서 예외가 나서 스택이 풀려도 스레드가 남지 않습니다.
 
@@ -413,10 +413,10 @@ push(frame):
 
 | `sync.dropOutOfSpec` | 동작 | 고르는 경우 |
 |---|---|---|
-| `false` (기본) | 녹화하고 위반으로 기록(`outOfSpecSets`, `sync_log.csv`) | 버린 영상은 되돌릴 수 없지만, 위반 기록이 있으면 나중에 골라낼 수 있습니다. 채널 하나의 타임스탬프가 어긋났을 때 정상인 나머지 채널까지 잃지도 않습니다. |
+| `false` (기본) | 녹화하고 위반으로 기록(`outOfSpecSets`, 동기화 로그) | 버린 영상은 되돌릴 수 없지만, 위반 기록이 있으면 나중에 골라낼 수 있습니다. 채널 하나의 타임스탬프가 어긋났을 때 정상인 나머지 채널까지 잃지도 않습니다. |
 | `true` | 모든 채널에서 그 세트를 빼고 `skippedSets`로 셈 | 저장된 영상에 2 ms를 넘는 세트가 하나도 없어야 할 때 |
 
-버리는 판단은 세그먼트를 배정하기 전에 합니다. 그래야 프레임이 없는 세트가 새 세그먼트의 첫 세트가 되지 않습니다.
+빼는 것은 프레임뿐이고 세그먼트 배정은 그대로 합니다. 그래야 위반이 계속되는 동안에도 센서와 동기화 로그 파일이 정해진 간격마다 나뉩니다.
 
 **알고리즘 속성 테스트**: 프레임마다 무작위 지연(3~15 ms)을 붙여 도착 순서를 10가지로 섞고, `SyncStage`와 똑같이 도착 시각으로 `poll`을 불러도 결과 세트가 모두 같아야 합니다(`ResultIndependentOfArrivalInterleaving`).
 
@@ -429,7 +429,7 @@ push(frame):
 
 누적 통계(`sync.maxSkewUs`, `outOfSpecSets` 등)는 그대로 `sync`에 남겨 두었습니다.
 
-수집기 내부 통계(`SyncMonitor`)와 별개로, `scripts/verify_sync.py`가 **출력 파일만으로** skew를 다시 계산하고, `sync_log.csv`와 각 채널 `.frames.csv`가 서로 맞는지 교차 확인합니다. 측정 코드에 버그가 있어도 검증까지 같이 속지 않게 하려는 것입니다.
+수집기 내부 통계(`SyncMonitor`)와 별개로, `scripts/verify_sync.py`가 **출력 파일만으로** skew를 다시 계산하고, 동기화 로그와 각 채널 `.frames.csv`가 서로 맞는지 교차 확인합니다. 측정 코드에 버그가 있어도 검증까지 같이 속지 않게 하려는 것입니다.
 
 ## 6. 시퀀스 다이어그램
 
@@ -583,7 +583,7 @@ sequenceDiagram
 | `.part`로 쓰고 닫을 때 rename | 기록 중인 파일을 완성된 세그먼트로 오인하지 않습니다(업로더 등 외부 소비자 보호). 쓰기나 닫기(MP4 인덱스 기록)가 실패한 세그먼트는 rename하지 않습니다. |
 | 시작할 때마다 새 폴더(`run_<UTC 시각>`)에 저장 | 다시 켜도 이전 녹화를 덮어쓰지 않습니다. 출력 폴더는 잠가서 수집기 두 대가 서로의 파일을 지우지 못하게 합니다. |
 | `segments.csv` 매니페스트는 줄마다 flush | 프로세스가 죽어도 이미 닫힌 세그먼트 목록은 남습니다. 버퍼 없이 한 행을 한 번에 쓰고, 실패한 행(디스크 부족)은 보관했다가 다음 행과 함께 씁니다. 실패한 스트림을 그대로 두면 이후 행이 모두 조용히 버려지기 때문입니다. |
-| `sync_log.csv`와 `segments.csv`는 실행당 한 파일 | 수집한 데이터(영상, 프레임별 시각 `.frames.csv`, 센서)는 모두 간격마다 나눕니다. 이 둘은 데이터가 아니라 실행 전체를 검증하는 기록이고, 세그먼트 경계를 넘어 비교해야 해서 나누지 않았습니다. 크기는 4채널 30 fps에서 시간당 약 8 MB입니다. |
+| 동기화 로그도 같은 경계에서 분리 (`sync/sync_log_segN.csv`) | 명세의 "모든 데이터는 설정된 간격마다 새 파일"을 따릅니다. 세그먼트 번호를 정하는 `RecordingDispatcher`를 먼저 부르고 로거가 그 번호를 받아 쓰므로, 로그 N에는 영상 세그먼트 N의 세트만 들어갑니다. 보관 정리도 영상·센서와 함께 지웁니다. 녹화를 멈춘 동안의 세트는 저장하지 않고 상태 통계에만 셉니다. `segments.csv`는 데이터가 아니라 나뉜 파일들의 목록이라 실행당 하나입니다. |
 | `.frames.csv` + 형식 선택(`video.container`) | 기본은 raw `.h264`, 선택하면 MP4입니다(§15.2). 어느 쪽이든 프레임별 캡처 시각은 `.frames.csv`에 남습니다. |
 
 ## 9. 네트워크: HTTP·MQTT·OpenAPI
@@ -673,7 +673,7 @@ SOLID를 목표로 삼지는 않았습니다. 인터페이스는 **테스트 대
 | 시스템 | 2MP×4×30fps 30초 | `run_demo.sh` + `verify_sync.py` + `inspect_h264.py` |
 | 스모크 | 수집기·서버를 실제 프로세스로 띄워 39개 항목 검사 | `scripts/smoke_test.py` |
 | 실제 상대방 | Mosquitto(평문·TLS), HTTPS 서버, ffmpeg 디코딩 | `scripts/test_real_broker.sh`, CI |
-| 커버리지 | `src/`의 줄 91.0 % (gcov) | `scripts/coverage.py`. CI에서 85 % 아래면 실패 |
+| 커버리지 | `src/`의 줄 90.7 % (gcov) | `scripts/coverage.py`. CI에서 85 % 아래면 실패 |
 | 메모리·동시성 결함 | 전체 스위트 | ASan+UBSan, TSan 빌드 (`run_tests.sh --sanitize`) |
 
 ## 13. 실제 하드웨어로 옮길 때
@@ -801,28 +801,29 @@ flowchart LR
     W[WebcamVideoSource] --> DC[DeviceCamera]
     N[NetworkStreamVideoSource] --> DC
     DC --> FD
+    FD --> CV[OpenCvVideoDevice<br/>cv::VideoCapture, 웹캠]
     FD --> FF[FfmpegVideoDevice<br/>ffmpeg 자식 프로세스]
     FD --> FK[FakeVideoDevice<br/>단위 테스트]
 ```
 
 - **디코딩은 ffmpeg 프로세스로**: `FfmpegVideoDevice`가 ffmpeg를 `posix_spawnp`로 띄우고, 지정 해상도의 NV12 raw 프레임을 파이프로 읽습니다. libav*를 링크하지 않으므로 빌드 의존성이 늘지 않고, 디코더가 죽어도 수집기는 장치 오류로 보고 재연결합니다. 파이프가 차면 ffmpeg가 기다리므로 디코딩 속도가 자연히 소비 속도에 맞춰집니다.
-- **OpenCV `VideoCapture`를 쓰지 않은 이유**: 명세는 웹캠 예시로 OpenCV를 들었습니다. OpenCV의 영상 입력도 내부에서는 FFmpeg(또는 V4L2) 백엔드를 쓰므로, 같은 일을 하려고 큰 라이브러리 하나와 BGR 변환(인코더는 I420을 받으므로 다시 변환해야 함)을 더하게 됩니다. ffmpeg 프로세스는 파일·웹캠·RTSP/HLS를 한 경로로 처리하고 NV12로 바로 내보내며, 디코더가 죽어도 수집기 프로세스는 영향을 받지 않습니다. 인터페이스(`IVideoDevice`) 뒤에 있으므로 OpenCV 구현이 필요하면 그 자리에 넣을 수 있습니다.
+- **웹캠은 OpenCV `VideoCapture`로**: 명세가 지정한 방식입니다. 처음에는 ffmpeg로 읽었지만 명세에 맞춰 바꿨습니다(DEVLOG §20). `OpenCvVideoDevice`가 `IVideoDevice`를 구현하므로 스레드, 재연결, 동기화 코드는 그대로입니다. `VideoCapture::read()`는 카메라가 멈추면 최대 10초를 기다려 종료와 재연결을 막으므로, `waitAny()`로 100 ms씩 기다립니다. OpenCV가 주는 BGR을 설정 크기로 바꾸고 I420으로 변환합니다. OpenCV 없이 빌드하면 웹캠을 ffmpeg로 읽습니다(libcurl과 같은 방식).
 - **자식 프로세스에 넘기는 것은 stdin/stdout/stderr뿐**: 수집기가 연 세그먼트 파일(`ofstream`은 close-on-exec로 열 수 없음)이 ffmpeg에 상속되면, 보관 정리가 지운 파일의 공간이 ffmpeg가 끝날 때까지 반환되지 않습니다. 생성할 때 3번 이상의 핸들을 모두 닫습니다. ffmpeg는 자기 프로세스 그룹에서 돌아서, 터미널의 Ctrl+C는 수집기만 받고 ffmpeg는 수집기가 정리하면서 끝냅니다.
 - **`loop: false`**: 파일이 끝나면 채널은 `finished` 상태가 되고 다시 열지 않습니다(§15.1).
 - **파일은 FSYNC로 맞춤**: `FileVideoSource`는 펄스마다 다음 프레임을 하나 꺼내고 캡처 시각을 펄스 시각으로 찍습니다. 같은 트리거를 쓰는 채널은 같은 시각을 받으므로, 파일 입력도 `verify_sync.py`를 그대로 통과합니다. 파일의 원래 fps와 관계없이 설정한 fps로 재생되고, 트리거가 없으면 스스로 fps에 맞춰 돕니다.
 - **시작할 때 첫 프레임까지 디코딩**: ffmpeg 시작(파일 탐색, 디코더 열기)에는 수십~수백 ms가 걸립니다. 처음에는 입력 스레드에서 장치를 열었기 때문에 빨리 준비된 채널만 첫 펄스를 받아 처음 몇 세트가 불완전했습니다. 지금은 `start()`에서 장치를 열고 첫 프레임까지 받아 둡니다. `Application`은 모든 카메라의 `start()`가 끝난 뒤 트리거를 시작하므로 첫 펄스부터 모든 채널이 준비되어 있습니다(12초 녹화 기준 불완전 세트 3 → 0). 디코딩할 수 없는 파일도 여기서 바로 실패하므로 `reconnect()`가 정확히 false를 돌려줍니다.
-- **웹캠·네트워크는 자기 시계로 동작**: 트리거로 맞출 수 없으므로 `DeviceCamera`를 그대로 쓰고(스레드, 변환, 재연결), 프레임이 도착한 시각을 캡처 시각으로 씁니다. 여러 실시간 입력은 소프트웨어 그룹핑만 되며 2 ms 보장 대상이 아닙니다. RTSP는 패킷 손실을 피하려고 TCP로 받습니다.
+- **웹캠·네트워크는 자기 시계로 동작**: 트리거로 맞출 수 없으므로 `DeviceCamera`를 그대로 쓰고(스레드, 변환, 재연결), 네트워크는 프레임이 도착한 시각을, 웹캠은 드라이버가 찍은 시각을 캡처 시각으로 씁니다(드라이버 시각이 이 PC의 시계와 1초 넘게 다르면 도착 시각). 여러 실시간 입력은 소프트웨어 그룹핑만 되며 2 ms 보장 대상이 아닙니다. RTSP는 패킷 손실을 피하려고 TCP로 받습니다.
 - **HLS는 영상 속도로 읽음**: HLS는 몇 초짜리 조각이 한꺼번에 도착합니다. 도착 시각을 그대로 쓰면 프레임이 약 1 ms 간격으로 찍히고, 동기화가 매칭 윈도(10 ms)마다 채널당 한 장만 남겨 나머지를 버립니다. 그래서 `.m3u8` 입력에는 ffmpeg의 `-re`를 붙여 영상의 원래 속도로 읽습니다. ffmpeg는 최신 조각보다 몇 조각 앞에서 시작하므로 그만큼이 버퍼가 되고, 지연도 그만큼 생깁니다(DEVLOG §18).
-- **웹캠에는 모드를 요청**: `-input_format <video.webcamFormat> -video_size WxH -framerate fps`를 넘깁니다. 크기와 속도는 요청일 뿐이라, 카메라에 없는 값이면 V4L2가 가장 가까운 모드로 바꾸고 ffmpeg가 설정 크기로 스케일합니다. 형식은 바뀌지 않고 카메라에 없으면 열기에 실패하므로, 비워 두면 카메라 기본값을 씁니다. 기본값은 `mjpeg`입니다. 처음에는 "없는 모드를 요청하면 열기에 실패한다"는 이유로 아무것도 넘기지 않았습니다. 그런데 실제 C920은 기본값이 raw YUYV 1920×1080이었고, USB/IP로는 1.5초에 1장꼴로만 들어와 채널이 한 번도 살아나지 못했습니다(DEVLOG §17).
+- **웹캠에는 모드를 요청**: 형식(`video.webcamFormat`), 크기, fps를 `VideoCapture::set()`으로 요청합니다. 요청일 뿐이라 카메라에 없는 값이면 가장 가까운 모드로 열리고, 거절된 항목은 로그에 남깁니다. 실제 속도도 카메라가 정합니다. 기본값은 `mjpeg`입니다. 처음에는 "없는 모드를 요청하면 열기에 실패한다"는 이유로 아무것도 넘기지 않았습니다. 그런데 실제 C920은 기본값이 raw YUYV 1920×1080이었고, USB/IP로는 1.5초에 1장꼴로만 들어와 채널이 한 번도 살아나지 못했습니다(DEVLOG §17).
 - **다시 연 뒤 기다리는 시간은 늘어남**: `reconnect()`가 성공했다고 복구된 것은 아닙니다. 첫 프레임이 `stallTimeout`보다 늦게 오는 입력(USB/IP 웹캠의 여는 시간 약 0.9초, RTSP의 키프레임 대기)을 매번 `stallTimeout` 뒤에 다시 열면 영원히 재시작합니다. 그래서 성공한 재연결 뒤에도 `max(stallTimeout, backoff)`만큼 기다리고 backoff를 두 배로 늘립니다. 프레임이 오면 backoff가 초기화됩니다. 상한이 여는 시간보다 짧으면 이것만으로는 부족하므로, 웹캠·네트워크 입력은 기본값도 다릅니다(`stallTimeoutMs` 3000, `reconnectMaxMs` 10000).
-- **시험**: 파일은 `samples/input/`의 샘플로, 네트워크 입력은 테스트가 띄운 로컬 ffmpeg UDP 송신, HTTP로 내주는 HLS 조각, 테스트용 RTSP 서버(`FakeRtspServer`)로 시험합니다. RTSP 서버는 ffmpeg가 보낸 H.264 RTP를 RTSP 연결에 실어 보내고, 연결을 끊어 재연결도 확인합니다. 웹캠은 로지텍 C920을 WSL 2에 USB/IP로 붙여 실제로 녹화했습니다(DEVLOG §17).
+- **시험**: 파일은 `samples/input/`의 샘플로, 네트워크 입력은 테스트가 띄운 로컬 ffmpeg UDP 송신, HTTP로 내주는 HLS 조각, 테스트용 RTSP 서버(`FakeRtspServer`)로 시험합니다. RTSP 서버는 ffmpeg가 보낸 H.264 RTP를 RTSP 연결에 실어 보내고, 연결을 끊어 재연결도 확인합니다. 웹캠은 OpenCV로 디코딩한 영상의 색과 크기를 자동 테스트로 확인하고, 로지텍 C920을 WSL 2에 USB/IP로 붙여 실제로 녹화했습니다(DEVLOG §17, §20).
 
 ### 16.2 `std::promise` / `std::future`
 
 | 위치 | 용도 |
 |---|---|
 | `DeviceCamera::reconnect()`, `FileVideoSource::reconnect()` | 감시 스레드가 재연결을 요청하면 장치를 소유한 입력 스레드가 다음 루프에서 장치를 다시 열고 `promise<bool>`로 결과를 돌려줍니다. 동시에 들어온 요청은 `shared_future`로 같은 시도의 결과를 함께 받습니다. 스레드가 끝나면 남은 요청에 false를 돌려주므로 `stop()`과 경쟁해도 멈추지 않습니다. 예전의 플래그 + 조건 변수 두 개를 대신합니다. |
-| `AsyncSegmentWriter::close()` | 저장 스레드가 세그먼트를 닫은 뒤 `promise<void>`를 채웁니다. 인코더 스레드는 그때까지 기다리므로, `close()`가 돌아오면 파일이 디스크에 있고 `segments.csv`에 올라 있습니다. 저장 중 오류가 났으면 `set_exception`으로 전달되어 `close()`가 그 예외를 던집니다. |
+| `AsyncSegmentWriter::close()` | 저장 스레드가 세그먼트를 닫은 뒤 `promise<void>`를 채웁니다. 인코더 스레드는 그때까지 기다리므로, `close()`가 돌아오면 파일이 디스크에 있고 `segments.csv`에 올라 있습니다. 저장 중 오류가 났으면 완료를 알리기 전에 예외를 넘겨 두고, `close()`가 그것을 꺼내 던집니다. 예외를 읽고 해제하는 쪽은 부른 스레드 하나뿐입니다. |
 | `StageThread` (`SyncStage`, `ChannelRecorder`) | 파이프라인 스레드의 결과를 `shared_future<void>`로 내놓습니다. 정상 종료면 값, 예외로 끝났으면 그 예외입니다. `Application::run()`이 0.1초마다 확인하고, 실패한 단계가 있으면 정상 종료와 같은 순서로 나머지를 멈춘 뒤 종료 코드 4를 돌려줍니다. |
 
 그냥 `std::thread`에서 예외가 빠져나가면 `std::terminate`로 프로세스가 죽고, 쓰던 세그먼트는 `.part`로 남습니다. 동기화 스레드에 일부러 예외를 넣어 비교하면, 전에는 저장된 세그먼트가 0개였고 지금은 그때까지의 모든 채널 영상이 저장됩니다. 끝난 단계는 입력 큐를 닫아서, 앞 단계가 가득 찬 큐에서 영원히 기다리지 않게 합니다. 프레임 하나나 세그먼트 하나의 인코딩·저장 오류는 여기까지 오지 않습니다. 세고 나서 녹화를 계속합니다.

@@ -4,9 +4,9 @@
 Does NOT trust the collector's own statistics. It recomputes everything from
 the raw per-channel capture timestamps:
 
-  1. Inter-channel skew of every complete set (sync_log.csv)      -> <= threshold
+  1. Inter-channel skew of every complete set (sync log)           -> <= threshold
   2. Logged skew equals recomputed skew                            -> log is honest
-  3. Per-frame timestamps in chN/*.frames.csv match sync_log.csv   -> files = log
+  3. Per-frame timestamps and segments match the sync log          -> files = log
   4. Every set lands in the same segment index on all channels     -> aligned split
   5. Every segment starts with a keyframe                          -> independently decodable
   6. Per-channel frame period / jitter                              -> configured fps range
@@ -26,7 +26,7 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-from run_dir import resolve_run
+from run_dir import resolve_run, segment_of, sync_log_files
 
 HIST_EDGES_US = [0, 250, 500, 750, 1000, 1250, 1500, 1750, 2000]
 
@@ -75,13 +75,19 @@ def main() -> int:
     args = ap.parse_args()
 
     out: Path = resolve_run(args.output_dir)
-    sync_path = out / "sync_log.csv"
-    if not sync_path.exists():
-        print(f"error: {sync_path} not found", file=sys.stderr)
+    logs = sync_log_files(out)
+    if not logs:
+        print(f"error: no sync log in {out / 'sync'}", file=sys.stderr)
         return 2
 
     threshold_ns = int(args.threshold_ms * 1e6)
-    rows = read_csv(sync_path)
+    rows = []
+    log_segment: dict[int, int] = {}  # set -> segment of the log file that lists it
+    for log in logs:
+        part = read_csv(log)
+        rows += part
+        if (index := segment_of(log)) is not None:
+            log_segment.update((int(r["set_id"]), index) for r in part)
     channels = sorted(int(k[2:-6]) for k in rows[0].keys() if k.startswith("ch") and k.endswith("_ts_ns")) if rows else []
     checks: list[tuple[str, bool, str]] = []
 
@@ -140,11 +146,11 @@ def main() -> int:
             set_segment[sid][ch] = idx
             per_channel_ts[ch].append(cap)
             frames_checked += 1
-            if set_ts.get(sid, {}).get(ch) != cap:
+            if set_ts.get(sid, {}).get(ch) != cap or log_segment.get(sid, idx) != idx:
                 ts_mismatch += 1
     misaligned = [sid for sid, m in set_segment.items() if len(set(m.values())) > 1]
     # Without this, a run whose video never reached the disk (every write failed, or
-    # recording stopped before the first segment closed) passed on sync_log.csv alone.
+    # recording stopped before the first segment closed) passed on the sync log alone.
     kept = [seg for seg in segments if seg["file"] not in deleted]
     checks.append(("video segments recorded", bool(kept) and frames_checked > 0,
                    f"{len(kept)} segment files, {frames_checked} frames"))

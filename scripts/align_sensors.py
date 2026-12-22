@@ -21,7 +21,7 @@ import re
 import sys
 from pathlib import Path
 
-from run_dir import resolve_run
+from run_dir import resolve_run, sync_log_files
 
 
 def load_sensors(sensor_dir: Path) -> dict[str, tuple[list[str], list[int], list[list[str]]]]:
@@ -64,10 +64,10 @@ def main() -> int:
     args = ap.parse_args()
     args.output_dir = resolve_run(args.output_dir)
 
-    sync_log = args.output_dir / "sync_log.csv"
+    logs = sync_log_files(args.output_dir)
     sensors = load_sensors(args.output_dir / "sensors")
-    if not sync_log.exists() or not sensors:
-        print(f"error: need {sync_log} and sensor CSV files", file=sys.stderr)
+    if not logs or not sensors:
+        print(f"error: need sync log and sensor CSV files in {args.output_dir}", file=sys.stderr)
         return 2
     limits = {k: float(v) for k, v in (item.split("=") for item in args.max_dt_ms.split(",") if item)}
 
@@ -75,14 +75,14 @@ def main() -> int:
     output = args.out or args.output_dir / "aligned_sensors.csv"
     max_dt = dict.fromkeys(names, 0.0)
     rows = 0
-    with open(sync_log, newline="") as src, open(output, "w", newline="") as dst:
+    with open(output, "w", newline="") as dst:
         writer = csv.writer(dst)
         header = ["set_id", "reference_ts_ns"]
         for name in names:
             header.append(f"{name}_dt_ms")
             header += [f"{name}_{field}" for field in sensors[name][0]]
         writer.writerow(header)
-        for row in csv.DictReader(src):
+        for row in (r for log in logs for r in csv.DictReader(log.read_text().splitlines())):
             ts = int(row["reference_ts_ns"])
             out_row: list[object] = [row["set_id"], ts]
             for name in names:

@@ -48,6 +48,7 @@ const char* toString(PixelFormat format) {
         case PixelFormat::Uyvy: return "uyvy";
         case PixelFormat::Yuyv: return "yuyv";
         case PixelFormat::Nv12: return "nv12";
+        case PixelFormat::I420: return "i420";
     }
     return "unknown";
 }
@@ -61,7 +62,7 @@ PixelFormat parsePixelFormat(const std::string& text) {
 
 std::size_t requiredBytes(PixelFormat format, int height, std::size_t stride) {
     const auto h = static_cast<std::size_t>(height);
-    return format == PixelFormat::Nv12 ? stride * h + stride * h / 2 : stride * h;
+    return format == PixelFormat::Nv12 || format == PixelFormat::I420 ? stride * h + stride * h / 2 : stride * h;
 }
 
 void convertToI420(PixelFormat format, const std::uint8_t* src, std::size_t stride, int width, int height, std::uint8_t* dst) {
@@ -71,6 +72,7 @@ void convertToI420(PixelFormat format, const std::uint8_t* src, std::size_t stri
         case PixelFormat::Uyvy: packed422ToI420(src, stride, w, h, 1, 0, 2, dst); break;
         case PixelFormat::Yuyv: packed422ToI420(src, stride, w, h, 0, 1, 3, dst); break;
         case PixelFormat::Nv12: nv12ToI420(src, stride, w, h, dst); break;
+        case PixelFormat::I420: std::memcpy(dst, src, w * h * 3 / 2); break;
     }
 }
 

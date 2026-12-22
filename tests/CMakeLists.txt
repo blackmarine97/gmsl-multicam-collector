@@ -17,6 +17,7 @@ add_executable(gmsl_unit_tests
     unit/FrameSynchronizerTest.cpp
     unit/SyncStageTest.cpp
     unit/SyncMonitorTest.cpp
+    unit/SyncCsvLoggerTest.cpp
     unit/ChannelSupervisorTest.cpp
     unit/Mp4WriterTest.cpp
     unit/SegmentRetentionTest.cpp
@@ -48,8 +49,14 @@ add_executable(gmsl_integration_tests
     integration/MetricsAndBackendIntegrationTest.cpp
     integration/HttpStatusIntegrationTest.cpp
     integration/MqttControlIntegrationTest.cpp
-    integration/FfmpegSourcesIntegrationTest.cpp)
+    integration/FfmpegSourcesIntegrationTest.cpp
+    integration/OpenCvDeviceIntegrationTest.cpp)
 target_link_libraries(gmsl_integration_tests PRIVATE gmsl_test_support GTest::gtest_main)
 
-gtest_discover_tests(gmsl_unit_tests PROPERTIES LABELS unit DISCOVERY_TIMEOUT 30)
-gtest_discover_tests(gmsl_integration_tests PROPERTIES LABELS integration TIMEOUT 120 DISCOVERY_TIMEOUT 30)
+# Tests write under the temp directory with fixed names. One per build tree lets several trees
+# (Release, ASan, TSan) be tested at the same time.
+set(GMSL_TEST_TMPDIR ${CMAKE_BINARY_DIR}/test-tmp)
+file(MAKE_DIRECTORY ${GMSL_TEST_TMPDIR})
+
+gtest_discover_tests(gmsl_unit_tests PROPERTIES LABELS unit ENVIRONMENT "TMPDIR=${GMSL_TEST_TMPDIR}" DISCOVERY_TIMEOUT 30)
+gtest_discover_tests(gmsl_integration_tests PROPERTIES LABELS integration ENVIRONMENT "TMPDIR=${GMSL_TEST_TMPDIR}" TIMEOUT 120 DISCOVERY_TIMEOUT 30)

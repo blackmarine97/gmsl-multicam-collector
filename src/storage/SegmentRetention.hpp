@@ -49,10 +49,10 @@ public:
 
     /// Removes *.part files left behind by a crashed run. Returns how many.
     static std::size_t removeStaleParts(const std::filesystem::path& root);
-    /// Removes <root>/sensors/<id>_seg<N>.csv for every N <= `index`. Sensor files
-    /// share the video's segment numbers, so these cover only deleted video time.
+    /// Removes <directory>/<name>_seg<N>.csv for every N <= `index`. Sensor and sync log
+    /// files share the video's segment numbers, so these cover only deleted video time.
     /// Returns how many.
-    static std::size_t removeSensorFilesUpTo(const std::filesystem::path& root, std::uint64_t index);
+    static std::size_t removeSegmentCsvUpTo(const std::filesystem::path& directory, std::uint64_t index);
 
 private:
     struct SegmentKey {

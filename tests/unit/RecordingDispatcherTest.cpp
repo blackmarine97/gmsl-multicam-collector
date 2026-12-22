@@ -72,8 +72,14 @@ Written recordSets(bool dropOutOfSpec, std::uint64_t& skipped) {
     if (dropOutOfSpec) dispatcher.dropSetsAbove(kLimit);
     r0.start();
     r1.start();
-    for (std::uint64_t k = 0; k < 6; ++k)
+    EXPECT_FALSE(dispatcher.segment());
+    for (std::uint64_t k = 0; k < 6; ++k) {
         dispatcher.onSyncedSet(makeSet(k, static_cast<TimestampNs>(k + 1) * kPeriod, k % 3 == 0 ? 5 * kNsPerMs : 0));
+        EXPECT_EQ(dispatcher.segment(), k / 3);
+    }
+    dispatcher.setRecording(false);
+    dispatcher.onSyncedSet(makeSet(6, 7 * kPeriod, 0));
+    EXPECT_FALSE(dispatcher.segment()) << "nothing is recorded any more";
     r0.stop();
     r1.stop();
     skipped = dispatcher.skippedSets();
@@ -94,6 +100,5 @@ TEST(RecordingDispatcher, DropsOutOfSpecSetsOnEveryChannelWhenAsked) {
     const Written w = recordSets(true, skipped);
     EXPECT_EQ(w.sets, (std::vector<std::uint64_t>{1, 2, 4, 5}));
     EXPECT_EQ(skipped, 2u);
-    EXPECT_GE(w.segments.size(), 1u);
-    EXPECT_EQ(w.segments.front(), 0u) << "the first good set starts the first segment";
+    EXPECT_EQ(w.segments, (std::vector<std::uint64_t>{0, 1})) << "split on time, also at a skipped set";
 }

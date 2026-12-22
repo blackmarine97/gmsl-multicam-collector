@@ -33,6 +33,10 @@ public:
     void dropSetsAbove(TimestampNs maxSkewNs) { maxSkewNs_ = maxSkewNs; }
     std::uint64_t skippedSets() const { return skippedSets_.load(); }
 
+    /// Segment of the last set handled, skipped or not; empty while not recording.
+    /// Sync thread only: for listeners registered after this one.
+    std::optional<std::uint64_t> segment() const { return segment_; }
+
 private:
     std::vector<ChannelRecorder*> recorders_;
     SegmentScheduler& scheduler_;
@@ -40,6 +44,7 @@ private:
     std::atomic<bool> recordingRequested_{true};
     std::atomic<bool> keyframeRequested_{false};
     std::optional<TimestampNs> maxSkewNs_;
+    std::optional<std::uint64_t> segment_;  // sync-thread only
     std::atomic<std::uint64_t> skippedSets_{0};
     bool recordingActive_{false};  // sync-thread only
 };

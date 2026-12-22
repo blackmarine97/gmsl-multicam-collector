@@ -72,11 +72,12 @@ void SegmentRetention::deleteOldest() {
                                              << root.filename().string());
     segments_.erase(oldest);
 
-    // Sensor files carry the video's segment numbers; those up to this index cover
+    // Sensor and sync log files carry the video's segment numbers; those up to this index cover
     // only deleted video time. (Choosing by modification time removed files that
     // were still needed: a sensor file is last written before its video segment
     // closes.)
-    removeSensorFilesUpTo(root, key.index);
+    removeSegmentCsvUpTo(root / "sensors", key.index);
+    removeSegmentCsvUpTo(root / "sync", key.index);
 
     // Logs and sensor data of a run without video would otherwise pile up without limit.
     if (isPrevious && (segments_.empty() || segments_.begin()->first.run != key.run)) {
@@ -85,10 +86,10 @@ void SegmentRetention::deleteOldest() {
     }
 }
 
-std::size_t SegmentRetention::removeSensorFilesUpTo(const std::filesystem::path& root, std::uint64_t index) {
+std::size_t SegmentRetention::removeSegmentCsvUpTo(const std::filesystem::path& directory, std::uint64_t index) {
     std::size_t removed = 0;
     std::error_code ec;
-    for (const auto& item : std::filesystem::directory_iterator(root / "sensors", ec)) {
+    for (const auto& item : std::filesystem::directory_iterator(directory, ec)) {
         // <id>_seg<digits>.csv; anything else is left alone.
         const std::string name = item.path().filename().string();
         const auto seg = name.rfind("_seg");

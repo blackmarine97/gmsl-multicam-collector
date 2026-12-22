@@ -4,14 +4,29 @@
 #include <cctype>
 #include <stdexcept>
 
+#ifdef GMSL_HAS_OPENCV
+#include "capture/OpenCvVideoDevice.hpp"
+#endif
+
 namespace gmsl {
 namespace {
-std::unique_ptr<IVideoDevice> ffmpegUnlessGiven(std::unique_ptr<IVideoDevice> device, const LiveSourceConfig& config,
-                                                std::vector<std::string> inputArgs) {
-    if (device) return device;
+std::unique_ptr<IVideoDevice> ffmpegDevice(const LiveSourceConfig& config, std::vector<std::string> inputArgs) {
     return std::make_unique<FfmpegVideoDevice>(
         FfmpegDeviceConfig{config.ffmpegPath, std::move(inputArgs), config.width, config.height});
 }
+
+#ifdef GMSL_HAS_OPENCV
+constexpr PixelFormat kWebcamFormat = PixelFormat::I420;
+std::unique_ptr<IVideoDevice> webcamDevice(const LiveSourceConfig& c) {
+    return std::make_unique<OpenCvVideoDevice>(
+        OpenCvDeviceConfig{c.input, c.width, c.height, c.fps, WebcamVideoSource::fourcc(c.inputFormat)});
+}
+#else
+constexpr PixelFormat kWebcamFormat = PixelFormat::Nv12;
+std::unique_ptr<IVideoDevice> webcamDevice(const LiveSourceConfig& c) {
+    return ffmpegDevice(c, WebcamVideoSource::inputArgs(c));
+}
+#endif
 
 const LiveSourceConfig& checked(const LiveSourceConfig& config, const char* kind) {
     if (config.input.empty())
@@ -28,11 +43,22 @@ bool isHls(const std::string& url) {
 }
 }  // namespace
 
-LiveVideoSource::LiveVideoSource(const LiveSourceConfig& config, std::vector<std::string> inputArgs,
-                                 const IClock& clock, std::shared_ptr<FrameBufferPool> pool,
-                                 std::unique_ptr<IVideoDevice> device)
-    : camera_(DeviceCameraConfig{config.channel, config.width, config.height, PixelFormat::Nv12},
-              ffmpegUnlessGiven(std::move(device), config, std::move(inputArgs)), clock, std::move(pool)) {}
+LiveVideoSource::LiveVideoSource(const LiveSourceConfig& config, PixelFormat format,
+                                 std::unique_ptr<IVideoDevice> device, const IClock& clock,
+                                 std::shared_ptr<FrameBufferPool> pool)
+    : camera_(DeviceCameraConfig{config.channel, config.width, config.height, format}, std::move(device), clock,
+              std::move(pool)) {}
+
+std::string WebcamVideoSource::fourcc(const std::string& format) {
+    if (format.empty()) return {};
+    if (format == "mjpeg") return "MJPG";
+    if (format == "yuyv422") return "YUYV";
+    if (format.size() != 4) throw std::invalid_argument("unknown webcam format '" + format + "'");
+    std::string code = format;
+    std::transform(code.begin(), code.end(), code.begin(),
+                   [](unsigned char ch) { return static_cast<char>(std::toupper(ch)); });
+    return code;
+}
 
 std::vector<std::string> WebcamVideoSource::inputArgs(const LiveSourceConfig& config) {
     // Size and rate are requests: V4L2 adjusts them to the nearest mode the camera has,
@@ -49,7 +75,8 @@ std::vector<std::string> WebcamVideoSource::inputArgs(const LiveSourceConfig& co
 
 WebcamVideoSource::WebcamVideoSource(const LiveSourceConfig& config, const IClock& clock,
                                      std::shared_ptr<FrameBufferPool> pool, std::unique_ptr<IVideoDevice> device)
-    : LiveVideoSource(checked(config, "webcam"), inputArgs(config), clock, std::move(pool), std::move(device)) {}
+    : LiveVideoSource(checked(config, "webcam"), device ? PixelFormat::Nv12 : kWebcamFormat,
+                      device ? std::move(device) : webcamDevice(config), clock, std::move(pool)) {}
 
 std::vector<std::string> NetworkStreamVideoSource::inputArgs(const LiveSourceConfig& config) {
     // HLS arrives as whole segments, i.e. seconds of video at once. Stamped on arrival,
@@ -67,7 +94,7 @@ std::vector<std::string> NetworkStreamVideoSource::inputArgs(const LiveSourceCon
 NetworkStreamVideoSource::NetworkStreamVideoSource(const LiveSourceConfig& config, const IClock& clock,
                                                    std::shared_ptr<FrameBufferPool> pool,
                                                    std::unique_ptr<IVideoDevice> device)
-    : LiveVideoSource(checked(config, "network stream"), inputArgs(config), clock, std::move(pool),
-                      std::move(device)) {}
+    : LiveVideoSource(checked(config, "network stream"), PixelFormat::Nv12,
+                      device ? std::move(device) : ffmpegDevice(config, inputArgs(config)), clock, std::move(pool)) {}
 
 }  // namespace gmsl

@@ -59,6 +59,12 @@ target_link_libraries(gmsl_collector PRIVATE gmsl_app)
 target_compile_options(gmsl_collector PRIVATE ${GMSL_WARNINGS})
 install(TARGETS gmsl_collector RUNTIME DESTINATION bin)
 
+if(TARGET gmsl_opencv)
+    target_sources(gmsl_capture PRIVATE capture/OpenCvVideoDevice.cpp)
+    target_compile_definitions(gmsl_capture PUBLIC GMSL_HAS_OPENCV)
+    target_link_libraries(gmsl_capture PRIVATE gmsl_opencv)
+endif()
+
 if(CURL_FOUND)
     target_compile_definitions(gmsl_net PUBLIC GMSL_HAS_CURL)
     target_link_libraries(gmsl_net PUBLIC CURL::libcurl)

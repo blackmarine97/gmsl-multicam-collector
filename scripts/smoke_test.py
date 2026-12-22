@@ -123,7 +123,7 @@ def main() -> int:
 
         print("\n[2] output files")
         out = resolve_run(out)
-        for name in ("sync_log.csv", "segments.csv", "run_summary.json", "config_used.json"):
+        for name in ("sync/sync_log_seg000000.csv", "segments.csv", "run_summary.json", "config_used.json"):
             checks.check(f"{name} exists", (out / name).exists())
         for ch in range(args.channels):
             segs = sorted((out / f"ch{ch}").glob("*.h264"))

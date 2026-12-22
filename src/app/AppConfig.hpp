@@ -32,11 +32,12 @@ struct VideoConfig {
     std::string container{"h264"};  // h264 | mp4
     // simulated | v4l2 | file | webcam | network
     std::string backend{"simulated"};
-    // file / webcam / network: one input per channel (file path, /dev/videoN, or URL), decoded by ffmpeg.
+    // file / webcam / network: one input per channel (file path, /dev/videoN, or URL). ffmpeg
+    // decodes files and streams; OpenCV reads webcams (ffmpeg in a build without it).
     std::vector<std::string> inputs;
     bool loop{true};  // file: start again at the end
     std::string ffmpegPath{"ffmpeg"};
-    // webcam: the format asked of the camera (ffmpeg -input_format), e.g. mjpeg, yuyv422, h264.
+    // webcam: the format asked of the camera, mjpeg or yuyv422.
     // MJPEG by default: raw YUYV at HD sizes is limited to a few fps by USB 2 bandwidth.
     // "" leaves it to the camera.
     std::string webcamFormat{"mjpeg"};

@@ -170,10 +170,10 @@ void Application::build() {
     // --- sync ----------------------------------------------------------------
     syncStage_ = std::make_unique<SyncStage>(config_.syncConfig(), clock_, v.captureQueue);
     syncMonitor_ = std::make_unique<SyncMonitor>(v.channels, msToNs(config_.sync.maxSkewMs));
-    syncLogger_ = std::make_unique<SyncCsvLogger>(out / "sync_log.csv", v.channels);
+    syncLogger_ = std::make_unique<SyncCsvLogger>(out, v.channels, [this] { return dispatcher_->segment(); });
     syncStage_->addListener(*syncMonitor_);
-    syncStage_->addListener(*syncLogger_);
     syncStage_->addListener(*dispatcher_);
+    syncStage_->addListener(*syncLogger_);  // after the dispatcher, which decides the segment
 
     // --- sensors -------------------------------------------------------------
     sensorCache_ = std::make_unique<SensorSnapshotCache>();

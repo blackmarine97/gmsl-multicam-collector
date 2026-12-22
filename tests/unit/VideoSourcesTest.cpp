@@ -276,6 +276,14 @@ TEST(LiveVideoSources, DeliverFramesStampedOnArrival) {
     EXPECT_EQ(sink.frames[0].captureTsNs, 7'000'000) << "the device's (arrival) timestamp";
 }
 
+TEST(LiveVideoSources, WebcamFormatNamesBecomeV4l2Fourccs) {
+    EXPECT_EQ(WebcamVideoSource::fourcc("mjpeg"), "MJPG");
+    EXPECT_EQ(WebcamVideoSource::fourcc("yuyv422"), "YUYV");
+    EXPECT_EQ(WebcamVideoSource::fourcc("nv12"), "NV12");
+    EXPECT_EQ(WebcamVideoSource::fourcc(""), "") << "the camera's default";
+    EXPECT_THROW(WebcamVideoSource::fourcc("motionjpeg"), std::invalid_argument);
+}
+
 TEST(LiveVideoSources, RejectEmptyInput) {
     SteadyClock clock;
     LiveSourceConfig c;

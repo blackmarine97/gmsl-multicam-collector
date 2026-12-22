@@ -7,6 +7,7 @@
 
 #include "app/Application.hpp"
 #include "support/FakeMqttBroker.hpp"
+#include "support/SyncLog.hpp"
 
 using namespace gmsl;
 using namespace std::chrono_literals;
@@ -29,13 +30,10 @@ AppConfig config(const std::string& name) {
     return c;
 }
 
-/// Complete/partial state of the last `count` sets in sync_log.csv.
+/// Complete/partial state of the last `count` sets in the sync log.
 std::vector<bool> lastSetsComplete(const std::filesystem::path& out, std::size_t count) {
-    std::ifstream in(out / "sync_log.csv");
     std::vector<bool> complete;
-    std::string line;
-    std::getline(in, line);
-    while (std::getline(in, line)) {
+    for (const std::string& line : gmsl::test::syncLogLines(out)) {
         std::stringstream ss(line);
         std::string id, ts, flag;
         std::getline(ss, id, ',');

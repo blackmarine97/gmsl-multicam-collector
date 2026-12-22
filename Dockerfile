@@ -6,6 +6,7 @@ ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
         build-essential cmake pkg-config ca-certificates git \
         libx264-dev nlohmann-json3-dev libgtest-dev libcurl4-openssl-dev \
+        libopencv-videoio-dev libopencv-imgproc-dev \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY CMakeLists.txt ./
@@ -18,8 +19,9 @@ RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGMSL_BUNDLE_X264=OFF \
 
 FROM ubuntu:22.04
 ARG DEBIAN_FRONTEND=noninteractive
-# ffmpeg decodes the file/webcam/network inputs (video.backend); libcurl sends status reports.
+# ffmpeg decodes the file/network inputs (video.backend) and OpenCV reads webcams; libcurl sends status reports.
 RUN apt-get update && apt-get install -y --no-install-recommends libx264-163 libcurl4 ca-certificates ffmpeg \
+        libopencv-videoio4.5d libopencv-imgproc4.5d \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 gmsl && mkdir -p /data && chown gmsl /data
 COPY --from=build /src/build/src/gmsl_collector /usr/local/bin/gmsl_collector

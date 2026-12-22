@@ -30,6 +30,7 @@ std::uint32_t fourcc(PixelFormat format) {
         case PixelFormat::Uyvy: return V4L2_PIX_FMT_UYVY;
         case PixelFormat::Yuyv: return V4L2_PIX_FMT_YUYV;
         case PixelFormat::Nv12: return V4L2_PIX_FMT_NV12;
+        case PixelFormat::I420: return V4L2_PIX_FMT_YUV420;
     }
     return 0;
 }

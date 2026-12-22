@@ -54,6 +54,7 @@ public:
 };
 
 /// A network stream: rtsp://, rtmp://, http(s)://, udp://, srt:// ... (whatever ffmpeg reads).
+/// HLS playlists (.m3u8) are read at the video's own rate, as their segments arrive in bursts.
 class NetworkStreamVideoSource final : public LiveVideoSource {
 public:
     NetworkStreamVideoSource(const LiveSourceConfig& config, const IClock& clock, std::shared_ptr<FrameBufferPool> pool,

@@ -21,10 +21,11 @@ def run(script: str, *args: str) -> tuple[int, str]:
 
 
 def write_run(root: Path, fps: float, sets: int = 12, with_segments: bool = True,
-              config_fps: tuple[float, float] | None = None) -> None:
+              config_fps: tuple[float, float] | None = None, gaps_ms: list[float] | None = None) -> None:
     """A two-channel run: sync_log.csv, optionally segments with their frame files."""
     period = int(1e9 / fps)
-    stamps = [(i, 1_000_000_000 + i * period) for i in range(sets)]
+    gaps = [int(g * 1e6) for g in gaps_ms] if gaps_ms else [period]  # repeated as needed
+    stamps = [(i, 1_000_000_000 + sum(gaps[k % len(gaps)] for k in range(i))) for i in range(sets)]
     lines = ["set_id,reference_ts_ns,complete,skew_us,ch0_ts_ns,ch1_ts_ns"]
     lines += [f"{sid},{ts},1,100.000,{ts},{ts + 100_000}" for sid, ts in stamps]
     (root / "sync_log.csv").write_text("\n".join(lines) + "\n")
@@ -73,6 +74,24 @@ class VerifySync(unittest.TestCase):
 
         code, text = run("verify_sync.py", self.root, "--min-fps", "20", "--max-fps", "30")
         self.assertEqual(code, 1, text)
+
+    def test_uneven_periods_are_judged_by_their_mean(self) -> None:
+        """Regression: the median called a 30 fps stream with 32/32/32/32/40 ms periods 31.25 fps."""
+        write_run(self.root, fps=30, sets=61, gaps_ms=[32, 32, 32, 32, 40])
+        code, text = run("verify_sync.py", self.root)
+        self.assertEqual(code, 0, text)
+
+    def test_lost_frames_do_not_lower_the_rate(self) -> None:
+        write_run(self.root, fps=30, sets=61, gaps_ms=[33.3] * 9 + [500])
+        code, text = run("verify_sync.py", self.root)
+        self.assertEqual(code, 0, text)
+
+    def test_bursts_fail(self) -> None:
+        """Three frames 10 ms apart every second (HLS stamped on arrival) is not 30 fps."""
+        write_run(self.root, fps=30, sets=61, gaps_ms=[10, 10, 1000])
+        code, text = run("verify_sync.py", self.root)
+        self.assertEqual(code, 1, text)
+        self.assertIn("[FAIL] per-channel frame rate", text)
 
     def test_a_fragment_row_in_segments_csv_is_skipped(self) -> None:
         write_run(self.root, fps=30)

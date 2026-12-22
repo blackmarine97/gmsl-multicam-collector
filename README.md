@@ -5,7 +5,7 @@ A C++17 application that collects 4 GMSL camera channels (2 MP, 20–30 fps) tog
 - **Synchronized capture**: each channel captures asynchronously on its own thread, and capture timestamps across all channels stay within **2 ms**. Measured maximum over 30 s at 30 fps × 4 channels: **783 µs**.
 - **H.264 encoding**: libx264. Files are split at a fixed interval, and every channel splits on the same frame set.
 - **Sensors**: temperature 1 Hz, humidity 1 Hz, 3-axis acceleration 100 Hz, on the same monotonic clock as the video. Sensor file N covers exactly the time of video segment N.
-- **Inputs**: simulated GMSL cameras (default), recorded video files, USB webcams and network streams (RTSP/UDP/HTTP) through ffmpeg, V4L2 devices; sensors simulated or replayed from CSV logs. Sample inputs are in `samples/input/`.
+- **Inputs**: simulated GMSL cameras (default), recorded video files, USB webcams and network streams (RTSP/HLS/UDP/HTTP) through ffmpeg, V4L2 devices; sensors simulated or replayed from CSV logs. Sample inputs are in `samples/input/`.
 - **Remote integration**: status reports via HTTP POST every 20–30 s to an OpenAPI server, which serves `GET /status` and forwards `POST /control` to the collector over MQTT. The whole system runs with Docker Compose.
 - **Self-recovery**: a channel that stops delivering is detected and reconnected with backoff while the others keep recording. MQTT and HTTP reconnect too.
 
@@ -98,7 +98,9 @@ CSV format: a `time_s,value` header (temperature, humidity) or `time_s,x,y,z` (a
              "inputs": ["rtsp://192.168.0.10/stream1", "udp://0.0.0.0:5000"] } }
 ```
 
-The webcam is asked for `width`×`height` at `fps` in `video.webcamFormat` (default `mjpeg`). V4L2 picks the nearest mode the camera has, and ffmpeg scales to the configured size. MJPEG is the default because many UVC webcams open in raw YUYV at full size, which USB 2 carries at only a few fps. Set `"webcamFormat": ""` for a camera without MJPEG, which then opens in its own default format. A live input can pause for longer than a GMSL link does (USB hiccups, an RTSP keyframe wait), so raise `health.stallTimeoutMs` (e.g. 2000) to stop short pauses from triggering reconnects.
+The webcam is asked for `width`×`height` at `fps` in `video.webcamFormat` (default `mjpeg`). V4L2 picks the nearest mode the camera has, and ffmpeg scales to the configured size. MJPEG is the default because many UVC webcams open in raw YUYV at full size, which USB 2 carries at only a few fps. Set `"webcamFormat": ""` for a camera without MJPEG, which then opens in its own default format. A live input is slow to open and can pause for longer than a GMSL link does (USB hiccups, an RTSP keyframe wait), so for the webcam and network backends `health.stallTimeoutMs` defaults to 3000 and `health.reconnectMaxMs` to 10000 instead of 500 and 1000.
+
+An HLS playlist (a URL whose path ends in `.m3u8`) arrives in whole segments, so ffmpeg reads it at the video's own rate and stays a few segments behind the live edge.
 
 Live sources run on their own clocks. Frames are stamped on arrival and matched in software only, so several live channels do not meet the 2 ms bound of a shared FSYNC. A source that drops out is reconnected by the channel supervisor, as with V4L2. To try the network input without a camera, stream a test pattern locally:
 
@@ -136,7 +138,7 @@ mkdir -p output-docker && HOST_UID=$(id -u) HOST_GID=$(id -g) docker compose up 
 | `collector` | — | The collector. Writes to `./output-docker` |
 | `status-mock` (profile `mock`) | http://localhost:4010 | Prism mock server generated from `openapi.yaml` alone (contract check) |
 
-The collector reports its status to the server every 20 s (`status.intervalSec`, 20–30 s). Read the latest one, including fps, queue lengths, the saved files (`storage.files`), sync and sensor status:
+The collector reports its status to the server with `POST /status` every 20 s (`status.intervalSec`, 20–30 s). Read the latest one, including fps, queue lengths, the saved files (`storage.files`), sync and sensor status:
 
 ```bash
 curl -s http://localhost:8080/status
@@ -257,6 +259,13 @@ The raw output is in `samples/fsync_run/`.
 RESULT: PASS
 ```
 
+**CPU and memory** (same machine, 1920×1080 at 30 fps, `ultrafast`, 30 s; user + system time and peak resident memory of the collector process, including the simulated cameras drawing their frames):
+
+| Channels | CPU | Peak memory |
+|---|---|---|
+| 3 | 1.16 cores of 12 | 188 MB |
+| 4 | 1.45 cores of 12 | 245 MB |
+
 **Control experiment (free-run)**: without the trigger, each sensor runs on its own oscillator (`--sync-mode freerun`). Their phases differ, so not a single complete set forms and verification **FAILS** (`samples/freerun_run/verify_sync.txt`). This shows the 2 ms result comes from the shared FSYNC trigger design rather than chance, and that the verification script actually catches violations. See [DESIGN.md §5](docs/DESIGN.md#5-동기화-설계) for the full analysis.
 
 ## 4. Tests
@@ -271,10 +280,10 @@ scripts/run_tests.sh --sanitize
 
 | Suite | Count | Covers |
 |---|---|---|
-| C++ unit (`-L unit`) | 185 | Queue, buffer pool, histogram, sync algorithm (incl. an arrival-order-independence property test), sync window and `locked`, sensor files split at the video's segment boundaries, channel supervisor, MP4 muxer, retention, saved-file list, pixel formats, device camera (fake device), file/webcam/network sources (fake device, manual trigger), asynchronous segment writer (ordering, error hand-off, close waits), CSV sensor replay, Prometheus format, segment scheduler, MQTT codec (byte-exact against the spec), command parsing & dispatch, controller input validation, sensors, x264 (SPS/PPS/IDR), channel recorder, status reporter (backoff), config & CLI (incl. the 20–30 s report interval) |
-| C++ integration (`-L integration`) | 37 | Full pipeline (skew, splitting and bitstream verified from files), channel recovery after a link failure, metrics endpoint, missing V4L2 devices, FSYNC vs free-run, margin under 2× jitter, HTTP reporting (in-process server; capture unaffected when the server is down), MQTT (fake broker over real TCP: command & ack, reconnect & resubscribe, keep-alive, remote control of a running pipeline, `video/status` and `video/control`), libcurl client, real ffmpeg (decoding, sample files through the whole pipeline with zero partial sets, a live UDP stream; skipped without ffmpeg) |
-| Python tools | 6 | `scripts/test_verify_tools.py`: `verify_sync.py`, `inspect_h264.py` and `align_sensors.py` give the right verdict on synthetic runs (a log without video, a 60 fps run, a half-written manifest row, a limit for a sensor without data) |
-| Python | 25 | Status server contract tests (`server/test_status_server.py`): reports, `GET /status`, `POST /control` against an in-process MQTT broker that answers like the collector (ack matching, rejection, device offline, broker down), MQTT encoding |
+| C++ unit (`-L unit`) | 191 | Queue, buffer pool, histogram, sync algorithm (incl. an arrival-order-independence property test), sync window and `locked`, sensor files split at the video's segment boundaries, channel supervisor, MP4 muxer, retention, saved-file list, pixel formats, device camera (fake device), file/webcam/network sources (fake device, manual trigger), asynchronous segment writer (ordering, error hand-off, close waits), CSV sensor replay, Prometheus format, segment scheduler, MQTT codec (byte-exact against the spec), command parsing & dispatch, controller input validation, sensors, x264 (SPS/PPS/IDR), channel recorder, status reporter (backoff), config & CLI (incl. the 20–30 s report interval) |
+| C++ integration (`-L integration`) | 39 | Full pipeline (skew, splitting and bitstream verified from files), channel recovery after a link failure, metrics endpoint, missing V4L2 devices, FSYNC vs free-run, margin under 2× jitter, HTTP reporting (in-process server; capture unaffected when the server is down), MQTT (fake broker over real TCP: command & ack, reconnect & resubscribe, keep-alive, remote control of a running pipeline, `video/status` and `video/control`), libcurl client, real ffmpeg (decoding, sample files through the whole pipeline with zero partial sets, a live UDP stream; skipped without ffmpeg) |
+| Python tools | 9 | `scripts/test_verify_tools.py`: `verify_sync.py`, `inspect_h264.py` and `align_sensors.py` give the right verdict on synthetic runs (a log without video, a 60 fps run, a half-written manifest row, a limit for a sensor without data) |
+| Python | 27 | Status server contract tests (`server/test_status_server.py`): `POST /status`, `GET /status`, `POST /control` against an in-process MQTT broker that answers like the collector (ack matching, rejection, device offline, broker down), MQTT encoding |
 | Python smoke | 39 checks | Whole system with real processes (`scripts/smoke_test.py`): starts the status server and collector as separate processes and checks exit codes, output files, `verify_sync.py`, `inspect_h264.py`, reports received by the server, `run_summary.json`, rejection of invalid config, graceful shutdown on SIGINT, MP4 output, the storage limit, and restarts keeping earlier recordings |
 | Real broker | 28 checks, 37 with TLS | `scripts/test_real_broker.sh` against real Mosquitto: commands, events, `video/status` and `video/control`, broker restart, Last Will, and `GET /status` / `POST /control` from the status server through the broker to a running collector; a TLS build adds MQTT over TLS and HTTPS, including rejected certificates and tokens |
 
@@ -284,7 +293,7 @@ The smoke test can also be run on its own (defaults: 4ch, 1920×1080, 30 fps, 8 
 python3 scripts/smoke_test.py --bin build/src/gmsl_collector
 ```
 
-All 222 C++ tests pass in Release (with and without TLS), **AddressSanitizer + UBSan** and **ThreadSanitizer** builds, with zero sanitizer reports. The GCC 11 TSan false positive on `condition_variable::wait_for` and its workaround are described in [DEVLOG §6](docs/DEVLOG.md#6-threadsanitizer가-경고-450개를-냈다-도구-버그-확인과-우회).
+All 230 C++ tests pass in Release (with and without TLS), **AddressSanitizer + UBSan** and **ThreadSanitizer** builds, with zero sanitizer reports. The GCC 11 TSan false positive on `condition_variable::wait_for` and its workaround are described in [DEVLOG §6](docs/DEVLOG.md#6-threadsanitizer가-경고-450개를-냈다-도구-버그-확인과-우회).
 
 All tests run with `ctest` alone — no external broker or server. The MQTT integration tests use an in-process broker (`tests/support/FakeMqttBroker`) that speaks real MQTT 3.1.1 over TCP.
 
@@ -326,14 +335,17 @@ docker/      Mosquitto, Prometheus and Grafana configuration
 - **Linux only**: uses POSIX sockets. On Windows, run it in WSL2 or Docker.
 - **MP4 and crashes**: the MP4 index is written when a segment closes, so a crash leaves the current segment unplayable. Raw `.h264` (the default) stays decodable up to the cut.
 - **MQTT publishes at QoS 0, subscribes at QoS 1**: command acks are matched by request ID, so if an ack is lost the controller re-sends the request. Rationale in DESIGN.md §9.3.
-- **Docker**: the main stack was run by hand on Docker Desktop with WSL 2 (status reports, MQTT commands, link failure and recovery; a 41-segment recording passed verification with a maximum skew of 982 us). The Prometheus and Grafana containers start, but the dashboard itself has not been checked. The CI job has not been checked.
-- **Webcam tested only through WSL**: a Logitech C920 was recorded at 1280×720 for 30 s, attached to WSL 2 with usbipd-win. That gave 697 frames, and `verify_sync.py` and `inspect_h264.py` passed. The USB/IP link itself delivers about 24 fps with pauses of up to 1 s, so this run says nothing about frame timing on native USB. See DEVLOG §17. A real RTSP camera has not been tried.
+- **Docker**: the main stack was run by hand on Docker Desktop with WSL 2 (status reports, MQTT commands, link failure and recovery; a 41-segment recording passed verification with a maximum skew of 982 us). The Prometheus and Grafana containers start, but the dashboard itself has not been checked. CI builds the same stack, sends it commands and verifies its recording on every push.
+- **Webcam tested only through WSL**: a Logitech C920 was recorded at 1280×720 for 30 s, attached to WSL 2 with usbipd-win. That gave 697 frames, and `verify_sync.py` and `inspect_h264.py` passed. The USB/IP link itself delivers about 24 fps with pauses of up to 1 s, so this run says nothing about frame timing on native USB. See DEVLOG §17. A real RTSP camera has not been tried: RTSP is tested with a small in-process RTSP server (`tests/support/FakeRtspServer`) that a real ffmpeg connects to (H.264 over RTP/TCP), including a dropped connection. HLS was tested with a local 30 fps stream only (601 frames in 20 s).
 - **Known open issues**: a full code review fixed every high- and medium-priority problem it found and the low-priority ones as well (DEVLOG §14–§16).
 - **No real camera tested**: the V4L2 backend was written without hardware. Everything above the ioctl layer is tested with a fake device, and a missing device is tested for real; expect driver-specific adjustments.
 
 ## 8. Additional features
 
 Not required by the assignment. Each one is added behind an existing interface; see [DESIGN.md §15](docs/DESIGN.md#15-과제-범위를-넘어-추가한-기능).
+
+### Exit codes
+`0`: normal end. `1`: could not start (e.g. encoder settings, output folder). `2`: invalid configuration or command line. `3`: some video could not be encoded or saved. `4`: a pipeline thread failed; the collector stopped early and saved what it had recorded.
 
 ### Channel recovery
 `ChannelSupervisor` reports a channel as down after `health.stallTimeoutMs` without frames and calls `reconnect()` with exponential backoff until frames actually resume. Other channels keep recording; the sets just miss that channel. State changes go to `gmsl/<deviceId>/event`, and each channel's state, attempts and downtime appear in status reports.

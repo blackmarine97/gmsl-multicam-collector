@@ -23,11 +23,11 @@ namespace gmsl {
 /// the channel down instead of using unbounded memory.
 ///
 /// Errors: the storage thread keeps the first error of a segment and skips that
-/// segment's remaining writes. The next write() or close() rethrows it on the
-/// encoder thread, where ChannelRecorder's normal error handling closes the
-/// segment and starts a new file. close() waits (std::promise / std::future)
-/// until the segment is on disk, so a closed segment is complete and listed in
-/// segments.csv when close() returns.
+/// segment's remaining writes. The next write() rethrows it on the encoder thread,
+/// or close() does: it waits on a std::future until the segment is on disk, and the
+/// storage thread puts the error into its std::promise. ChannelRecorder's normal error
+/// handling then closes the segment and starts a new file. When close() returns
+/// normally the segment is complete and listed in segments.csv.
 class AsyncSegmentWriter final : public ISegmentWriter {
 public:
     AsyncSegmentWriter(std::unique_ptr<ISegmentWriter> inner, std::size_t queueCapacity = 64);

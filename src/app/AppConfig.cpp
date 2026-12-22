@@ -193,6 +193,13 @@ AppConfig AppConfig::fromJson(const nlohmann::json& j) {
     read(p, "port", c.metrics.port);
 
     const auto& h = section(j, "health");
+    if (c.video.backend == "webcam" || c.video.backend == "network") {
+        // Opening a live input takes seconds (ffmpeg probes the stream and waits for a
+        // keyframe). With the GMSL defaults it would be reopened before its first frame,
+        // every time, and never record anything.
+        c.health.stallTimeoutMs = HealthConfig::kLiveStallTimeoutMs;
+        c.health.reconnectMaxMs = HealthConfig::kLiveReconnectMaxMs;
+    }
     read(h, "enabled", c.health.enabled);
     read(h, "stallTimeoutMs", c.health.stallTimeoutMs);
     read(h, "reconnectMinMs", c.health.reconnectMinMs);

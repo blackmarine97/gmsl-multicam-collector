@@ -118,6 +118,9 @@ struct MqttConfig {
 
 struct HealthConfig {
     bool enabled{true};
+    // Defaults for GMSL links; fromJson() uses the kLive ones for webcam and network inputs.
+    static constexpr double kLiveStallTimeoutMs = 3000.0;
+    static constexpr double kLiveReconnectMaxMs = 10000.0;
     double stallTimeoutMs{500.0};
     double reconnectMinMs{200.0};
     double reconnectMaxMs{1000.0};

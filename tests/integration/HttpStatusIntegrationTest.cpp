@@ -19,11 +19,11 @@ namespace {
 class StatusServer {
 public:
     StatusServer() {
-        server_.Post(R"(/api/v1/devices/([^/]+)/status)", [this](const httplib::Request& req, httplib::Response& res) {
+        server_.Post("/status", [this](const httplib::Request& req, httplib::Response& res) {
             std::lock_guard lock(mutex_);
-            deviceIds_.push_back(req.matches[1]);
             authorizations_.push_back(req.get_header_value("Authorization"));
             bodies_.push_back(nlohmann::json::parse(req.body));
+            deviceIds_.push_back(bodies_.back().at("deviceId").get<std::string>());
             res.status = 201;
             res.set_content(R"({"accepted":true})", "application/json");
         });
@@ -79,7 +79,7 @@ AppConfig config(const std::string& name, const std::string& url) {
 TEST(HttpStatusIntegration, HttpLibClientPostsJson) {
     StatusServer server;
     HttpLibClient client("http://127.0.0.1:" + std::to_string(server.port()), 1s);
-    const auto r = client.postJson("/api/v1/devices/x/status", R"({"deviceId":"x"})");
+    const auto r = client.postJson("/status", R"({"deviceId":"x"})");
     EXPECT_EQ(r.status, 201);
     ASSERT_EQ(server.bodies().size(), 1u);
     EXPECT_EQ(server.bodies()[0]["deviceId"], "x");
@@ -90,7 +90,7 @@ TEST(HttpStatusIntegration, CurlClientPostsJsonAndReusesItsConnection) {
     StatusServer server;
     CurlHttpClient client("http://127.0.0.1:" + std::to_string(server.port()) + "/", 1s, {"secret-token", ""});
     for (int i = 0; i < 3; ++i) {
-        const auto r = client.postJson("/api/v1/devices/x/status", R"({"deviceId":"x","n":)" + std::to_string(i) + "}");
+        const auto r = client.postJson("/status", R"({"deviceId":"x","n":)" + std::to_string(i) + "}");
         EXPECT_EQ(r.status, 201);
         EXPECT_EQ(nlohmann::json::parse(r.body)["accepted"], true);
     }

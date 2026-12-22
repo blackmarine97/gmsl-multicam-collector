@@ -3,6 +3,7 @@ include(GoogleTest)
 add_library(gmsl_test_support STATIC
     support/H264Inspector.cpp
     support/FakeMqttBroker.cpp
+    support/FakeRtspServer.cpp
     support/TestFrames.cpp)
 target_include_directories(gmsl_test_support PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(gmsl_test_support PUBLIC gmsl_app GTest::gtest)
@@ -12,6 +13,7 @@ add_executable(gmsl_unit_tests
     unit/FrameBufferPoolTest.cpp
     unit/HistogramTest.cpp
     unit/PeriodicTaskTest.cpp
+    unit/StageThreadTest.cpp
     unit/FrameSynchronizerTest.cpp
     unit/SyncStageTest.cpp
     unit/SyncMonitorTest.cpp

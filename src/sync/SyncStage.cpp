@@ -15,12 +15,19 @@ void SyncStage::addListener(ISyncedSetListener& listener) { listeners_.push_back
 
 void SyncStage::start() {
     if (started_.exchange(true)) return;
-    thread_ = std::thread(&SyncStage::run, this);
+    thread_.start([this] {
+        try {
+            run();
+        } catch (...) {
+            input_.close();
+            throw;
+        }
+    });
 }
 
 void SyncStage::stop() {
     input_.close();
-    if (thread_.joinable()) thread_.join();
+    thread_.join();
 }
 
 void SyncStage::onFrame(VideoFrame frame) {

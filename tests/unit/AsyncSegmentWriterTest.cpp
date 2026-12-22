@@ -176,3 +176,14 @@ TEST(AsyncSegmentWriter, WriteWithoutOpenIsAProgrammingError) {
     EXPECT_THROW(f.writer->write(packet(1), record(0)), std::logic_error);
     EXPECT_THROW(AsyncSegmentWriter(nullptr), std::invalid_argument);
 }
+
+TEST(AsyncSegmentWriter, CloseThrowsTheErrorOfTheWritesItWaitedFor) {
+    Fixture f;
+    f.inner->failOnWrite = 0;
+    f.inner->writeDelay = 20ms;  // still writing when close() is called
+    f.writer->open(SegmentInfo{0, 0});
+    f.writer->write(packet(10), record(0));
+    EXPECT_THROW(f.writer->close(), std::runtime_error);
+    f.writer->open(SegmentInfo{0, 1});
+    EXPECT_NO_THROW(f.writer->close()) << "reported once";
+}

@@ -65,7 +65,7 @@ TEST(StatusAuth, BearerTokenIsSentOnReports) {
     httplib::Server server;
     std::mutex m;
     std::string header;
-    server.Post(R"(/api/v1/devices/([^/]+)/status)", [&](const httplib::Request& req, httplib::Response& res) {
+    server.Post("/status", [&](const httplib::Request& req, httplib::Response& res) {
         std::lock_guard lock(m);
         header = req.get_header_value("Authorization");
         res.status = 201;

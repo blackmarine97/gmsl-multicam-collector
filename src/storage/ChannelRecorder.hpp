@@ -4,10 +4,10 @@
 #include <cstdint>
 #include <map>
 #include <memory>
-#include <thread>
 
 #include "codec/IVideoEncoder.hpp"
 #include "core/BoundedQueue.hpp"
+#include "core/StageThread.hpp"
 #include "storage/ISegmentWriter.hpp"
 
 namespace gmsl {
@@ -46,6 +46,9 @@ public:
     void start();
     /// Drains queued jobs, closes the open segment and joins.
     void stop();
+    /// Ready when the thread has ended; get() rethrows what ended it early. Encode and
+    /// write errors do not: they are counted (stats().errors) and recording goes on.
+    std::shared_future<void> finished() const { return thread_.finished(); }
 
     void submit(EncodeJob job);
     /// Applied when the next segment opens (encoder is re-opened per segment).
@@ -67,7 +70,7 @@ private:
     EncoderSettings settings_;
     std::unique_ptr<ISegmentWriter> writer_;
     BoundedQueue<EncodeJob> queue_;
-    std::thread thread_;
+    StageThread thread_;
     std::atomic<bool> started_{false};
     std::atomic<int> bitrateKbps_;
     std::atomic<double> fps_;

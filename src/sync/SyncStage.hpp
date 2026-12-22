@@ -2,12 +2,12 @@
 
 #include <atomic>
 #include <cstdint>
-#include <thread>
 #include <vector>
 
 #include "core/BoundedQueue.hpp"
 #include "core/Clock.hpp"
 #include "core/MediaTypes.hpp"
+#include "core/StageThread.hpp"
 #include "sync/FrameSynchronizer.hpp"
 
 namespace gmsl {
@@ -48,6 +48,9 @@ public:
     void start();
     /// Drains the queue, flushes pending partial sets and joins.
     void stop();
+    /// Ready when the sync thread has ended; get() rethrows what ended it early
+    /// (e.g. a listener that threw). Frames are refused from then on.
+    std::shared_future<void> finished() const { return thread_.finished(); }
 
     void onFrame(VideoFrame frame) override;
     SyncStageStats stats() const;
@@ -61,7 +64,7 @@ private:
     FrameSynchronizer synchronizer_;  // touched only by the sync thread
     BoundedQueue<VideoFrame> input_;
     std::vector<ISyncedSetListener*> listeners_;
-    std::thread thread_;
+    StageThread thread_;
     std::atomic<bool> started_{false};
 
     std::atomic<std::uint64_t> framesIn_{0};

@@ -72,3 +72,22 @@ TEST(SyncStage, QueueOverflowDropsOldestAndCounts) {
     EXPECT_EQ(stage.stats().inputDropped, 6u);
     EXPECT_EQ(stage.stats().framesIn, 10u);
 }
+
+/// Regression: an exception on the sync thread called std::terminate, which killed
+/// the collector together with every segment being written.
+TEST(SyncStage, ExceptionInAListenerReachesTheOwnerThroughTheFuture) {
+    struct Throws final : ISyncedSetListener {
+        void onSyncedSet(const SyncedFrameSet&) override { throw std::runtime_error("listener failed"); }
+    } listener;
+    SteadyClock clock;
+    SyncStage stage(config(), clock, 16);
+    stage.addListener(listener);
+    stage.start();
+    const auto finished = stage.finished();
+    const TimestampNs t = clock.now();
+    for (int ch = 0; ch < 4; ++ch) stage.onFrame(makeStamp(ch, t));
+    ASSERT_EQ(finished.wait_for(5s), std::future_status::ready);
+    stage.onFrame(makeStamp(0, t + kPeriod));  // cameras keep going for a moment: harmless
+    EXPECT_NO_THROW(stage.stop());
+    EXPECT_THROW(finished.get(), std::runtime_error);
+}

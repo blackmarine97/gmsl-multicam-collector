@@ -20,12 +20,19 @@ ChannelRecorder::~ChannelRecorder() { stop(); }
 
 void ChannelRecorder::start() {
     if (started_.exchange(true)) return;
-    thread_ = std::thread(&ChannelRecorder::run, this);
+    thread_.start([this] {
+        try {
+            run();
+        } catch (...) {
+            queue_.close();  // or submit() would block for ever on the full queue
+            throw;
+        }
+    });
 }
 
 void ChannelRecorder::stop() {
     queue_.close();
-    if (thread_.joinable()) thread_.join();
+    thread_.join();
 }
 
 void ChannelRecorder::submit(EncodeJob job) { queue_.push(std::move(job)); }
@@ -67,6 +74,7 @@ void ChannelRecorder::run() {
     try {
         finishSegment();
     } catch (const std::exception& e) {
+        errors_.fetch_add(1);  // the exit code must say that video is missing
         LOG_ERROR("recorder", "ch" << channel_ << " final close: " << e.what());
     }
 }

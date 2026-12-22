@@ -3,6 +3,8 @@
 #include <atomic>
 #include <filesystem>
 #include <memory>
+#include <optional>
+#include <string>
 #include <vector>
 
 #include "app/AppConfig.hpp"
@@ -55,9 +57,12 @@ public:
     void stop();
 
     static constexpr int kExitRecordingErrors = 3;
+    static constexpr int kExitPipelineFailed = 4;
 
     /// start(), wait for durationSec or `stopRequested`, stop().
-    /// Returns 0, or kExitRecordingErrors if any video could not be encoded or saved.
+    /// Returns 0, kExitRecordingErrors if any video could not be encoded or saved, or
+    /// kExitPipelineFailed if a stage thread ended with an exception: the run then stops
+    /// at once, in the normal order, so what was recorded before it is saved.
     int run(const std::atomic<bool>& stopRequested);
 
     const AppConfig& config() const { return config_; }
@@ -76,6 +81,8 @@ public:
 private:
     void build();
     void writeRunSummary();
+    /// What ended a pipeline stage early, if anything did.
+    std::optional<std::string> pipelineError() const;
 
     AppConfig config_;
     SteadyClock clock_;

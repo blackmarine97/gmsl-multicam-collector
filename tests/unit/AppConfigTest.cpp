@@ -173,3 +173,16 @@ TEST(AppConfig, FfmpegInputsAndCsvSensorsAreChecked) {
     expectInvalid([](AppConfig& c) { c.sensors.source = "i2c"; }, "unknown sensor source");
     EXPECT_THROW(parse(R"({"video":{"input":["a"]}})"), std::invalid_argument) << "misspelled key";
 }
+
+/// Regression: with the GMSL stall timeout an RTSP input was reopened before its
+/// first frame, for ever, so the default configuration recorded nothing.
+TEST(AppConfig, LiveInputsGetLongerHealthDefaults) {
+    for (const char* backend : {"webcam", "network"}) {
+        const auto c = AppConfig::fromJson({{"video", {{"backend", backend}}}});
+        EXPECT_EQ(c.health.stallTimeoutMs, 3000.0) << backend;
+        EXPECT_EQ(c.health.reconnectMaxMs, 10000.0) << backend;
+    }
+    const auto chosen = AppConfig::fromJson({{"video", {{"backend", "network"}}}, {"health", {{"stallTimeoutMs", 800}}}});
+    EXPECT_EQ(chosen.health.stallTimeoutMs, 800.0) << "an explicit value wins";
+    EXPECT_EQ(AppConfig::fromJson({{"video", {{"backend", "file"}}}}).health.stallTimeoutMs, 500.0);
+}

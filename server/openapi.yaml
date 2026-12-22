@@ -45,6 +45,38 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+    post:
+      summary: Report the collector's status
+      description: Sent by the collector every 20-30 s. The device is the `deviceId` in the body.
+      operationId: postStatus
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DeviceStatus"
+      responses:
+        "201":
+          description: Accepted and stored
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Accepted"
+        "400":
+          description: Body is not valid JSON, misses required fields or has an invalid deviceId
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: The server requires a bearer token and it is missing or wrong
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+      security:
+        - {}
+        - bearerAuth: []
   /control:
     post:
       summary: Send a control command to the collector
@@ -130,7 +162,7 @@ paths:
     parameters:
       - $ref: "#/components/parameters/DeviceId"
     post:
-      summary: Report device status
+      summary: Report device status (same as POST /status, with the device in the path)
       operationId: reportStatus
       requestBody:
         required: true

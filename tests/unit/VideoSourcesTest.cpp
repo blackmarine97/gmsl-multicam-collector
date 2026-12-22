@@ -245,6 +245,15 @@ TEST(LiveVideoSources, FfmpegArgumentsPerInputKind) {
     const auto udp = NetworkStreamVideoSource::inputArgs(c);
     EXPECT_EQ(std::find(udp.begin(), udp.end(), "-rtsp_transport"), udp.end());
     EXPECT_EQ(udp.back(), "udp://127.0.0.1:5000");
+    EXPECT_EQ(std::find(udp.begin(), udp.end(), "-re"), udp.end()) << "already arrives in real time";
+
+    for (const char* hls : {"http://host/live.m3u8", "https://host/LIVE.M3U8?token=a.b"}) {
+        c.input = hls;
+        EXPECT_EQ(NetworkStreamVideoSource::inputArgs(c), (std::vector<std::string>{"-re", "-i", hls}));
+    }
+    c.input = "http://host/video.ts?next=live.m3u8";
+    const auto http = NetworkStreamVideoSource::inputArgs(c);
+    EXPECT_EQ(std::find(http.begin(), http.end(), "-re"), http.end()) << "only the path counts";
 }
 
 TEST(LiveVideoSources, DeliverFramesStampedOnArrival) {

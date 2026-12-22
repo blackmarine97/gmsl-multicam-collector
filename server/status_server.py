@@ -56,6 +56,9 @@ def validate_status(body: object) -> str | None:
     missing = [f for f in REQUIRED_FIELDS if f not in body]
     if missing:
         return f"missing required fields: {', '.join(missing)}"
+    # It names the device's .jsonl file, so nothing that could leave the data directory.
+    if not isinstance(body["deviceId"], str) or not DEVICE_ID_RE.fullmatch(body["deviceId"]):
+        return "deviceId must be 1-64 characters of A-Z a-z 0-9 . _ -"
     if body["state"] not in ("recording", "idle"):
         return "state must be 'recording' or 'idle'"
     if not isinstance(body["video"], dict) or not isinstance(body["video"].get("channels"), list):
@@ -217,19 +220,23 @@ def make_handler(store: StatusStore, quiet: bool, auth_token: str | None, mqtt: 
             path = urlparse(self.path).path
             if m := ROUTE_STATUS.match(path):
                 return self._post_status(m["id"])
+            if path == "/status":
+                return self._post_status(None)
             if path == "/control":
                 return self._post_control(None)
             if m := ROUTE_CONTROL.match(path):
                 return self._post_control(m["id"])
             return self._reject_unread_body(404, "not found")
 
-        def _post_status(self, device_id: str):
+        def _post_status(self, path_device: str | None):
+            """Stores a report. POST /status takes the device from the body alone."""
             body, ok = self._read_json_body()
             if not ok:
                 return None
             if error := validate_status(body):
                 return self._error(400, error)
-            if body["deviceId"] != device_id:
+            device_id = body["deviceId"]
+            if path_device and device_id != path_device:
                 return self._error(409, "deviceId in body does not match URL")
             received = store.add(device_id, body)
             return self._send(HTTPStatus.CREATED, {"accepted": True, "receivedAt": received})

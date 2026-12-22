@@ -284,7 +284,7 @@ void Application::build() {
         else
             httpClient_ = std::make_unique<HttpLibClient>(config_.status.baseUrl, timeout, options);
         reporter_ = std::make_unique<StatusReporter>(
-            *aggregator_, *httpClient_, "/api/v1/devices/" + config_.deviceId + "/status",
+            *aggregator_, *httpClient_, "/status",
             std::chrono::milliseconds(static_cast<long long>(config_.status.intervalSec * 1000)),
             // Backing off after failures still retries within the 30 s the assignment allows.
             std::chrono::milliseconds(static_cast<long long>(StatusConfig::kMaxIntervalSec * 1000)));
@@ -369,6 +369,24 @@ void Application::writeRunSummary() {
                                           << " threshold=" << s.thresholdUs);
 }
 
+std::optional<std::string> Application::pipelineError() const {
+    const auto errorOf = [](const std::shared_future<void>& stage) -> std::optional<std::string> {
+        if (stage.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return std::nullopt;
+        try {
+            stage.get();
+            return std::nullopt;
+        } catch (const std::exception& e) {
+            return e.what();
+        } catch (...) {
+            return "unknown exception";
+        }
+    };
+    if (auto e = errorOf(syncStage_->finished())) return "sync stage: " + *e;
+    for (const auto& r : recorders_)
+        if (auto e = errorOf(r->finished())) return "recorder ch" + std::to_string(r->channel()) + ": " + *e;
+    return std::nullopt;
+}
+
 int Application::run(const std::atomic<bool>& stopRequested) {
     using namespace std::chrono;
     start();
@@ -376,6 +394,10 @@ int Application::run(const std::atomic<bool>& stopRequested) {
     auto lastLog = begin;
     while (!stopRequested.load()) {
         std::this_thread::sleep_for(100ms);
+        if (const auto error = pipelineError()) {
+            LOG_ERROR("app", "stopping early: " << *error);
+            break;
+        }
         const auto now = steady_clock::now();
         if (config_.durationSec > 0 && now - begin >= duration<double>(config_.durationSec)) break;
         if (now - lastLog >= 5s) {
@@ -390,6 +412,10 @@ int Application::run(const std::atomic<bool>& stopRequested) {
     }
     stop();
 
+    if (const auto error = pipelineError()) {  // may also have failed while draining
+        LOG_ERROR("app", "pipeline failed, the recording is incomplete: " << *error);
+        return kExitPipelineFailed;
+    }
     std::uint64_t errors = 0;
     for (const auto& r : recorders_) errors += r->stats().errors;
     if (errors > 0) {

@@ -192,3 +192,22 @@ TEST(ChannelRecorder, EncodeFailureKeepsFramesAlreadySaved) {
     EXPECT_EQ(countFrames(dir / "ch0/ch0_seg000000_r1.frames.csv"), 3) << "recovery goes to a new file";
     std::filesystem::remove_all(dir);
 }
+
+/// Regression: a failure while closing the last segment was only logged, so the
+/// collector exited with 0 although that segment was lost.
+TEST(ChannelRecorder, FailureClosingTheLastSegmentIsCounted) {
+    struct FailsToClose final : ISegmentWriter {
+        void open(const SegmentInfo&) override {}
+        void write(const EncodedPacket&, const FrameRecord&) override {}
+        void close() override { throw std::runtime_error("disk full"); }
+        bool isOpen() const override { return false; }
+        std::uint64_t bytesWritten() const override { return 0; }
+    };
+    int opens = 0;
+    ChannelRecorder rec(0, std::make_unique<FakeEncoder>(opens), EncoderSettings{}, std::make_unique<FailsToClose>(), 8);
+    rec.start();
+    rec.submit(frameJob(0, 0));
+    rec.stop();
+    EXPECT_EQ(rec.stats().errors, 1u);
+    EXPECT_NO_THROW(rec.finished().get()) << "a write error is counted, not fatal to the thread";
+}

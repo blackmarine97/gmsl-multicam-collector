@@ -1,5 +1,7 @@
 #include "capture/LiveVideoSources.hpp"
 
+#include <algorithm>
+#include <cctype>
 #include <stdexcept>
 
 namespace gmsl {
@@ -15,6 +17,14 @@ const LiveSourceConfig& checked(const LiveSourceConfig& config, const char* kind
     if (config.input.empty())
         throw std::invalid_argument(std::string(kind) + " ch" + std::to_string(config.channel) + ": no input");
     return config;
+}
+
+/// An HLS playlist, by its name: http://host/live.m3u8?token=...
+bool isHls(const std::string& url) {
+    std::string path = url.substr(0, url.find_first_of("?#"));
+    std::transform(path.begin(), path.end(), path.begin(), [](unsigned char ch) { return std::tolower(ch); });
+    const std::string suffix = ".m3u8";
+    return path.size() >= suffix.size() && path.compare(path.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
 }  // namespace
 
@@ -42,6 +52,11 @@ WebcamVideoSource::WebcamVideoSource(const LiveSourceConfig& config, const ICloc
     : LiveVideoSource(checked(config, "webcam"), inputArgs(config), clock, std::move(pool), std::move(device)) {}
 
 std::vector<std::string> NetworkStreamVideoSource::inputArgs(const LiveSourceConfig& config) {
+    // HLS arrives as whole segments, i.e. seconds of video at once. Stamped on arrival,
+    // those frames would be about 1 ms apart and sync would keep one per match window.
+    // -re reads at the video's own rate instead; ffmpeg starts a few segments behind the
+    // live edge, which is the buffer that hides the wait for the next segment.
+    if (isHls(config.input)) return {"-re", "-i", config.input};
     std::vector<std::string> args{"-fflags", "nobuffer"};  // live: no read-ahead buffering
     // RTSP over UDP loses packets on busy networks; TCP is what cameras support best.
     if (config.input.rfind("rtsp://", 0) == 0) args.insert(args.end(), {"-rtsp_transport", "tcp"});

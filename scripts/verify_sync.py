@@ -164,7 +164,10 @@ def main() -> int:
         deltas = [(b - a) / 1e6 for a, b in zip(values, values[1:])]
         if len(deltas) > 2:
             med = statistics.median(deltas)
-            period_info[ch] = {"median_ms": round(med, 3), "fps": round(1000.0 / med, 2),
+            # Rate = mean period without the gaps lost frames leave. The median alone is off
+            # when periods alternate (e.g. 32/42 ms from a 30 fps stream paced in 10 ms steps).
+            mean = statistics.fmean(d for d in deltas if d <= 1.5 * med)
+            period_info[ch] = {"median_ms": round(med, 3), "fps": round(1000.0 / mean, 2),
                                "stdev_ms": round(statistics.pstdev([d for d in deltas if d < 1.5 * med]), 3)}
     if period_info:
         min_fps, max_fps = fps_range(out, args.min_fps, args.max_fps)

@@ -51,8 +51,7 @@ void AsyncSegmentWriter::close() {
     std::future<void> closed = done->get_future();
     if (queue_.push(Close{std::move(done)}) != PushResult::Ok)
         throw std::runtime_error("storage thread stopped before the segment was closed");
-    closed.get();  // the segment is on disk (or failed) when this returns
-    throwPendingError();
+    closed.get();  // the segment is on disk, or this throws what went wrong
 }
 
 void AsyncSegmentWriter::run() {
@@ -86,7 +85,12 @@ void AsyncSegmentWriter::run() {
             } catch (...) {
                 keepFirstError();
             }
-            c->done->set_value();
+            std::exception_ptr error;
+            {
+                std::lock_guard lock(errorMutex_);
+                error = std::exchange(error_, nullptr);
+            }
+            error ? c->done->set_exception(error) : c->done->set_value();
         }
     }
 }

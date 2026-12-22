@@ -145,6 +145,21 @@ class StatusServerTest(unittest.TestCase):
         self.assertIn(dev, [d["deviceId"] for d in devices])
         self.assertTrue((Path(self.tmp.name) / f"{dev}.jsonl").exists())
 
+    def test_post_status_takes_the_device_from_the_body(self):
+        report = dict(SAMPLE, deviceId="cam-body")
+        code, body = self.request("POST", "/status", report)
+        self.assertEqual((code, body["accepted"]), (201, True))
+        self.assertEqual(self.request("GET", "/status?deviceId=cam-body"), (200, report))
+        self.assertEqual(self.request("POST", "/status", raw=b"{nope")[0], 400)
+        self.assertEqual(self.request("POST", "/status", {"deviceId": "x"})[0], 400)
+
+    def test_device_id_cannot_leave_the_data_directory(self):
+        before = sorted(Path(self.tmp.name).parent.glob("*.jsonl"))
+        for bad in ("../escaped", "a/b", "", "x\n", "x" * 65, 7, None):
+            code, _ = self.request("POST", "/status", dict(SAMPLE, deviceId=bad))
+            self.assertEqual(code, 400, repr(bad))
+        self.assertEqual(sorted(Path(self.tmp.name).parent.glob("*.jsonl")), before)
+
     def test_rejects_invalid_bodies(self):
         self.assertEqual(self.request("POST", "/api/v1/devices/x/status", raw=b"{nope")[0], 400)
         self.assertEqual(self.request("POST", "/api/v1/devices/x/status", {"deviceId": "x"})[0], 400)
@@ -214,9 +229,8 @@ class AuthenticationTest(unittest.TestCase):
         cls.server.shutdown()
         cls.server.server_close()
 
-    def post(self, headers):
-        dev = SAMPLE["deviceId"]
-        req = urllib.request.Request(f"{self.base}/api/v1/devices/{dev}/status", data=json.dumps(SAMPLE).encode(),
+    def post(self, headers, path="/status"):
+        req = urllib.request.Request(self.base + path, data=json.dumps(SAMPLE).encode(),
                                      method="POST", headers={"Content-Type": "application/json", **headers})
         try:
             with urllib.request.urlopen(req, timeout=5) as r:
@@ -228,6 +242,9 @@ class AuthenticationTest(unittest.TestCase):
         self.assertEqual(self.post({}), 401)
         self.assertEqual(self.post({"Authorization": "Bearer wrong"}), 401)
         self.assertEqual(self.post({"Authorization": "Bearer s3cret"}), 201)
+        device_path = f"/api/v1/devices/{SAMPLE['deviceId']}/status"
+        self.assertEqual(self.post({}, device_path), 401)
+        self.assertEqual(self.post({"Authorization": "Bearer s3cret"}, device_path), 201)
 
     def test_reads_stay_open(self):
         with urllib.request.urlopen(self.base + "/health", timeout=5) as r:

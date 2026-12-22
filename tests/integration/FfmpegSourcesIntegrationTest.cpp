@@ -8,14 +8,18 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <thread>
 
+#include <httplib.h>
+
 #include "app/Application.hpp"
 #include "capture/FfmpegVideoDevice.hpp"
 #include "capture/LiveVideoSources.hpp"
+#include "support/FakeRtspServer.hpp"
 #include "support/FakeVideoDevice.hpp"
 
 extern char** environ;
@@ -216,4 +220,97 @@ TEST(FfmpegSources, NetworkStreamIsReceivedFromALocalSender) {
     std::lock_guard lock(sink.m);
     for (std::size_t k = 1; k < sink.frames.size(); ++k)
         EXPECT_GT(sink.frames[k].captureTsNs, sink.frames[k - 1].captureTsNs) << "stamped on arrival";
+}
+
+/// Regression: an HLS segment arrives all at once, so its frames were stamped about
+/// 1 ms apart and sync kept only one per match window (3 of 30 were recorded).
+TEST(FfmpegSources, HlsFramesArriveAtTheVideoRateNotInBursts) {
+    REQUIRE_FFMPEG();
+    const fs::path dir = fs::temp_directory_path() / ("gmsl_hls_it_" + std::to_string(getpid()));
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    FfmpegProcess segmenter({"-y", "-f", "lavfi", "-i", "testsrc=size=160x90:rate=30", "-t", "4", "-c:v", "mpeg2video",
+                             "-g", "30", "-f", "hls", "-hls_time", "1", "-hls_list_size", "0",
+                             (dir / "live.m3u8").string()});
+    ASSERT_EQ(segmenter.wait(), 0);
+    httplib::Server server;
+    ASSERT_TRUE(server.set_mount_point("/", dir.string()));
+    const int port = server.bind_to_any_port("127.0.0.1");
+    std::thread serving([&] { server.listen_after_bind(); });
+    server.wait_until_ready();
+
+    SteadyClock clock;
+    LiveSourceConfig lc;
+    lc.input = "http://127.0.0.1:" + std::to_string(port) + "/live.m3u8";
+    lc.width = 160;
+    lc.height = 90;
+    lc.ffmpegPath = ffmpeg();
+    NetworkStreamVideoSource source(lc, clock, FrameBufferPool::create(VideoFrame::i420Size(160, 90), 4, 16));
+    test::FrameCollector sink;
+    source.start(sink);
+    const bool received = sink.waitFor(60, 15s);
+    source.stop();
+    server.stop();
+    serving.join();
+    fs::remove_all(dir);
+    ASSERT_TRUE(received);
+
+    std::lock_guard lock(sink.m);
+    std::vector<TimestampNs> gaps;
+    for (std::size_t k = 1; k < sink.frames.size(); ++k)
+        gaps.push_back(sink.frames[k].captureTsNs - sink.frames[k - 1].captureTsNs);
+    std::nth_element(gaps.begin(), gaps.begin() + static_cast<std::ptrdiff_t>(gaps.size() / 2), gaps.end());
+    EXPECT_GT(gaps[gaps.size() / 2], msToNs(15)) << "about 33 ms at 30 fps";
+}
+
+/// A camera's RTSP session end to end: real ffmpeg on both ends, H.264 over RTP
+/// interleaved on TCP, recorded by the whole pipeline; then the camera "reboots".
+TEST(FfmpegSources, RtspCameraIsRecordedAndReconnectedAfterItDrops) {
+    REQUIRE_FFMPEG();
+    static const bool hasX264 =
+        std::system((ffmpeg() + " -hide_banner -encoders 2>/dev/null | grep -q ' libx264 '").c_str()) == 0;
+    if (!hasX264) GTEST_SKIP() << "this ffmpeg cannot encode H.264";
+    test::FakeRtspServer camera("H264/90000", "packetization-mode=1");
+    FfmpegProcess encoder({"-re", "-f", "lavfi", "-i", "testsrc=size=160x90:rate=30", "-t", "60", "-c:v", "libx264",
+                           "-preset", "ultrafast", "-tune", "zerolatency", "-g", "15", "-pix_fmt", "yuv420p",
+                           "-payload_type", "96", "-f", "rtp",
+                           "rtp://127.0.0.1:" + std::to_string(camera.rtpPort()) + "?pkt_size=1200"});
+
+    // From JSON: the health settings a user gets without choosing any.
+    AppConfig c = AppConfig::fromJson({{"video", {{"backend", "network"}}}});
+    c.deviceId = "it-rtsp";
+    c.outputDir = (fs::temp_directory_path() / ("gmsl_rtsp_it_" + std::to_string(getpid()))).string();
+    fs::remove_all(c.outputDir);
+    c.video.channels = 1;
+    c.video.width = 160;
+    c.video.height = 90;
+    c.video.encoderThreads = 1;
+    c.video.inputs = {camera.url()};
+    c.video.ffmpegPath = ffmpeg();
+    c.sensors.enabled = false;
+    c.status.enabled = false;
+    c.mqtt.enabled = false;
+    c.validate();
+    {
+        Application app(c);
+        app.start();
+        const auto setsReach = [&](std::uint64_t n) {
+            const auto deadline = std::chrono::steady_clock::now() + 30s;
+            while (app.syncReport().sets < n && std::chrono::steady_clock::now() < deadline)
+                std::this_thread::sleep_for(20ms);
+            return app.syncReport().sets >= n;
+        };
+        ASSERT_TRUE(setsReach(45)) << "frames from " << camera.url();
+        EXPECT_EQ(camera.playCount(), 1) << "connected at the first attempt";
+
+        camera.dropClient();
+        std::this_thread::sleep_for(500ms);  // the frames already in flight
+        const auto before = app.syncReport().sets;
+        EXPECT_TRUE(setsReach(before + 45)) << "recording resumes";
+        EXPECT_GE(camera.playCount(), 2);
+        app.stop();
+        EXPECT_EQ(app.supervisor()->snapshot().at(0).recoveries, 1u);
+    }
+    EXPECT_EQ(camera.refusedTransports(), 0) << "asks for TCP at once";
+    fs::remove_all(c.outputDir);
 }

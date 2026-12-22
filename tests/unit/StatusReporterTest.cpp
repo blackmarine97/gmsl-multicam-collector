@@ -36,10 +36,10 @@ struct FakeHttp final : IHttpClient {
 TEST(StatusReporter, PostsJsonToConfiguredPath) {
     CountingProvider provider;
     FakeHttp http;
-    StatusReporter r(provider, http, "/api/v1/devices/d1/status", 1h);
+    StatusReporter r(provider, http, "/status", 1h);
     EXPECT_TRUE(r.reportOnce());
     ASSERT_EQ(http.count(), 1u);
-    EXPECT_EQ(http.posts[0].first, "/api/v1/devices/d1/status");
+    EXPECT_EQ(http.posts[0].first, "/status");
     EXPECT_EQ(nlohmann::json::parse(http.posts[0].second).at("n"), 1);
     EXPECT_EQ(r.stats().sent, 1u);
 }

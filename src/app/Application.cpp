@@ -165,6 +165,7 @@ void Application::build() {
         recorderPtrs.push_back(recorders_.back().get());
     }
     dispatcher_ = std::make_unique<RecordingDispatcher>(recorderPtrs, *scheduler_, timeline_.get());
+    if (config_.sync.dropOutOfSpec) dispatcher_->dropSetsAbove(msToNs(config_.sync.maxSkewMs));
 
     // --- sync ----------------------------------------------------------------
     syncStage_ = std::make_unique<SyncStage>(config_.syncConfig(), clock_, v.captureQueue);
@@ -265,6 +266,7 @@ void Application::build() {
     src.syncStage = syncStage_.get();
     src.syncMonitor = syncMonitor_.get();
     src.scheduler = scheduler_.get();
+    src.dispatcher = dispatcher_.get();
     src.controller = controller_.get();
     src.sensors = sensorCache_.get();
     src.mqttClient = mqttClient_.get();

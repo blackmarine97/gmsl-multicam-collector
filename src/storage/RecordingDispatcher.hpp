@@ -1,6 +1,8 @@
 #pragma once
 
 #include <atomic>
+#include <cstdint>
+#include <optional>
 #include <vector>
 
 #include "storage/ChannelRecorder.hpp"
@@ -26,12 +28,19 @@ public:
     /// All channels emit an IDR on the same set.
     void requestKeyframe() { keyframeRequested_.store(true); }
 
+    /// Leaves sets with a larger skew out of the recording, on every channel. Off by
+    /// default: such sets are recorded and reported. Call before the first set.
+    void dropSetsAbove(TimestampNs maxSkewNs) { maxSkewNs_ = maxSkewNs; }
+    std::uint64_t skippedSets() const { return skippedSets_.load(); }
+
 private:
     std::vector<ChannelRecorder*> recorders_;
     SegmentScheduler& scheduler_;
     SegmentTimeline* timeline_;
     std::atomic<bool> recordingRequested_{true};
     std::atomic<bool> keyframeRequested_{false};
+    std::optional<TimestampNs> maxSkewNs_;
+    std::atomic<std::uint64_t> skippedSets_{0};
     bool recordingActive_{false};  // sync-thread only
 };
 

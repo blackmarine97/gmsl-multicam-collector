@@ -58,6 +58,7 @@ struct SyncSettings {
     double maxSkewMs{2.0};
     double matchWindowMs{10.0};
     double maxWaitMs{100.0};
+    bool dropOutOfSpec{false};  // leave sets over maxSkewMs out of the recording
 };
 
 struct SensorConfig {

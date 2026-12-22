@@ -19,6 +19,12 @@ void RecordingDispatcher::onSyncedSet(const SyncedFrameSet& set) {
         if (timeline_) timeline_->advance(set.referenceTsNs);
         return;
     }
+    if (maxSkewNs_ && set.skewNs > *maxSkewNs_) {
+        // Before the scheduler sees it, so a segment never starts with a set that has no frames.
+        skippedSets_.fetch_add(1);
+        if (timeline_) timeline_->advance(set.referenceTsNs);
+        return;
+    }
     if (!recordingActive_) {
         recordingActive_ = true;
         LOG_INFO("recording", "started at set " << set.setId);

@@ -155,3 +155,44 @@ TEST(PipelineIntegration, RestartKeepsThePreviousRecording) {
     EXPECT_EQ(content(first / "sync_log.csv"), log);
     EXPECT_TRUE(std::filesystem::exists(second / "ch0/ch0_seg000000.h264"));
 }
+
+/// sync.dropOutOfSpec: what is encoded was checked against the limit first. The limit is
+/// set inside the simulated skew range, so that both kinds of set occur.
+TEST(PipelineIntegration, DropOutOfSpecEncodesOnlySetsWithinTheLimit) {
+    AppConfig cfg = smallConfig("gmsl_drop_out_of_spec_it");
+    cfg.sync.maxSkewMs = 0.3;
+    cfg.sync.dropOutOfSpec = true;
+    std::filesystem::path out;
+    std::uint64_t outOfSpec = 0;
+    {
+        Application app(cfg);
+        out = app.runDirectory();
+        app.start();
+        std::this_thread::sleep_for(2500ms);
+        app.stop();
+        outOfSpec = app.syncReport().outOfSpecSets;
+    }
+    std::map<std::string, bool> withinLimit;  // set id -> verdict of the raw timestamps
+    for (const auto& row : readCsv(out / "sync_log.csv")) {
+        long long lo = LLONG_MAX, hi = LLONG_MIN;
+        for (std::size_t ch = 0; ch < 4; ++ch) {
+            if (row[5 + ch].empty()) continue;
+            lo = std::min(lo, std::stoll(row[5 + ch]));
+            hi = std::max(hi, std::stoll(row[5 + ch]));
+        }
+        withinLimit[row[0]] = hi - lo <= 300'000;
+    }
+    std::size_t frames = 0;
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(out)) {
+        const std::string name = entry.path().filename().string();
+        if (name.size() < 11 || name.substr(name.size() - 11) != ".frames.csv") continue;
+        for (const auto& row : readCsv(entry.path())) {
+            ++frames;
+            EXPECT_TRUE(withinLimit.at(row[1])) << name << " set " << row[1];
+        }
+    }
+    EXPECT_GT(frames, 0u);
+    EXPECT_GT(outOfSpec, 0u) << "sets over the limit are still counted";
+    std::ifstream summary(out / "run_summary.json");
+    EXPECT_GE(nlohmann::json::parse(summary)["sync"]["skippedSets"].get<std::uint64_t>(), outOfSpec);
+}

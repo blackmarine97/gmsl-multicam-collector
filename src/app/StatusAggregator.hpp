@@ -13,6 +13,7 @@
 #include "sensor/SensorRecorder.hpp"
 #include "storage/ChannelRecorder.hpp"
 #include "storage/RecentSegments.hpp"
+#include "storage/RecordingDispatcher.hpp"
 #include "storage/SegmentRetention.hpp"
 #include "sync/SyncMonitor.hpp"
 #include "sync/SyncStage.hpp"
@@ -34,6 +35,7 @@ public:
         SyncStage* syncStage{nullptr};
         SyncMonitor* syncMonitor{nullptr};
         SegmentScheduler* scheduler{nullptr};
+        const RecordingDispatcher* dispatcher{nullptr};  // optional: skipped sets
         RecordingController* controller{nullptr};
         SensorSnapshotCache* sensors{nullptr};       // optional
         mqtt::Client* mqttClient{nullptr};            // optional

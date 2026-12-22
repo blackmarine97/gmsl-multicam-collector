@@ -14,6 +14,12 @@ import status_server
 from mqtt_control import MqttSettings
 
 SAMPLE = json.loads((Path(__file__).parent.parent / "samples" / "status_report.json").read_text())
+# Section 3.4 of the assignment, as printed there.
+ASSIGNMENT_EXAMPLE = {
+    "channel_status": [{"id": 0, "fps": 28, "queue_length": 5}],
+    "sync_status": {"max_offset_ms": 1.8, "locked": True},
+    "sensor_status": {"temperature": 24.5, "humidity": 60.2, "acceleration": 0.03},
+}
 
 
 def start_server(**kwargs):
@@ -153,6 +159,16 @@ class StatusServerTest(unittest.TestCase):
         self.assertEqual(self.request("POST", "/status", raw=b"{nope")[0], 400)
         self.assertEqual(self.request("POST", "/status", {"deviceId": "x"})[0], 400)
 
+    def test_rejects_wrong_types_in_optional_and_required_sections(self):
+        for change in ({"channel_status": {}}, {"sync_status": []}, {"sensor_status": None}, {"state": "dancing"},
+                       {"video": {}}, {"sync": {}}, {"sensors": {}}):
+            self.assertEqual(self.request("POST", "/status", {**ASSIGNMENT_EXAMPLE, **change})[0], 400, change)
+
+    def test_device_in_the_path_names_a_report_without_one(self):
+        self.assertEqual(self.request("POST", "/api/v1/devices/by-path/status", ASSIGNMENT_EXAMPLE)[0], 201)
+        self.assertEqual(self.request("GET", "/status?deviceId=by-path"),
+                         (200, {**ASSIGNMENT_EXAMPLE, "deviceId": "by-path"}))
+
     def test_device_id_cannot_leave_the_data_directory(self):
         before = sorted(Path(self.tmp.name).parent.glob("*.jsonl"))
         for bad in ("../escaped", "a/b", "", "x\n", "x" * 65, 7, None):
@@ -280,6 +296,15 @@ class LatestStatusTest(unittest.TestCase):
         for key in ("video", "sync", "sensors", "storage"):
             self.assertIn(key, status)
         self.assertIn("files", status["storage"], "saved file list")
+
+    def test_the_assignments_example_is_accepted_as_printed(self):
+        self.assertEqual(http(self.base, "POST", "/status", ASSIGNMENT_EXAMPLE)[0], 201)
+        code, latest = http(self.base, "GET", "/status")
+        self.assertEqual(code, 200)
+        self.assertEqual({k: latest[k] for k in ASSIGNMENT_EXAMPLE}, ASSIGNMENT_EXAMPLE)
+        # A collector that gives its name is still found without naming it.
+        self.assertEqual(http(self.base, "POST", "/status", SAMPLE)[0], 201)
+        self.assertEqual(http(self.base, "GET", "/status"), (200, SAMPLE))
 
     def test_several_devices_need_an_id(self):
         report(self.base, "cam-a")

@@ -119,6 +119,7 @@ nlohmann::json StatusAggregator::collectStatus() {
     sync["lateFrames"] = stage.lateFrames;
     sync["inputDropped"] = stage.inputDropped;
     sync["queueDepth"] = stage.queueDepth;
+    if (s_.dispatcher) sync["skippedSets"] = s_.dispatcher->skippedSets();
 
     nlohmann::json sensors = nlohmann::json::array();
     const std::vector<SensorSample> latestSamples = s_.sensors ? s_.sensors->latest() : std::vector<SensorSample>{};

@@ -40,7 +40,11 @@ ROUTE_CONTROL = re.compile(rf"^/api/v1/devices/(?P<id>{DEVICE_ID})/control$")
 # collector command (set_fps, force_keyframe, ...) passes through unchanged.
 COMMAND_ALIASES = {"start": "start_recording", "stop": "stop_recording"}
 
-REQUIRED_FIELDS = ("deviceId", "timestamp", "uptimeSec", "state", "video", "sync", "sensors", "control")
+# The three sections of the assignment's status example. Everything else the collector
+# sends is optional, but checked when present.
+REQUIRED_SECTIONS = {"channel_status": list, "sync_status": dict, "sensor_status": dict}
+# Reports without a deviceId (such as that example) are stored under this name.
+UNNAMED_DEVICE = "unnamed"
 MAX_BODY_BYTES = 1 << 20
 SPEC_PATH = Path(__file__).with_name("openapi.yaml")
 
@@ -50,22 +54,25 @@ def utc_now() -> str:
 
 
 def validate_status(body: object) -> str | None:
-    """Return an error message, or None when the body satisfies DeviceStatus' required fields."""
+    """Return an error message, or None when the body is a valid DeviceStatus."""
     if not isinstance(body, dict):
         return "body must be a JSON object"
-    missing = [f for f in REQUIRED_FIELDS if f not in body]
+    missing = [f for f in REQUIRED_SECTIONS if f not in body]
     if missing:
         return f"missing required fields: {', '.join(missing)}"
+    for field, kind in REQUIRED_SECTIONS.items():
+        if not isinstance(body[field], kind):
+            return f"{field} must be an {'array' if kind is list else 'object'}"
     # It names the device's .jsonl file, so nothing that could leave the data directory.
-    if not isinstance(body["deviceId"], str) or not DEVICE_ID_RE.fullmatch(body["deviceId"]):
+    if "deviceId" in body and (not isinstance(body["deviceId"], str) or not DEVICE_ID_RE.fullmatch(body["deviceId"])):
         return "deviceId must be 1-64 characters of A-Z a-z 0-9 . _ -"
-    if body["state"] not in ("recording", "idle"):
+    if "state" in body and body["state"] not in ("recording", "idle"):
         return "state must be 'recording' or 'idle'"
-    if not isinstance(body["video"], dict) or not isinstance(body["video"].get("channels"), list):
+    if "video" in body and (not isinstance(body["video"], dict) or not isinstance(body["video"].get("channels"), list)):
         return "video.channels must be an array"
-    if not isinstance(body["sync"], dict) or "maxSkewUs" not in body["sync"]:
+    if "sync" in body and (not isinstance(body["sync"], dict) or "maxSkewUs" not in body["sync"]):
         return "sync.maxSkewUs is required"
-    if not isinstance(body["sensors"], list):
+    if "sensors" in body and not isinstance(body["sensors"], list):
         return "sensors must be an array"
     return None
 
@@ -100,7 +107,9 @@ class StatusStore:
         with self._lock:
             self._history.setdefault(device_id, deque(maxlen=self._max)).append(status)
             meta = self._meta.setdefault(device_id, {"deviceId": device_id, "reports": 0})
-            meta.update(lastSeen=received, state=status.get("state"))
+            meta["lastSeen"] = received
+            if "state" in status:
+                meta["state"] = status["state"]
             meta["reports"] += 1
             if self._data_dir:
                 with open(self._data_dir / f"{device_id}.jsonl", "a", encoding="utf-8") as f:
@@ -152,10 +161,12 @@ def make_handler(store: StatusStore, quiet: bool, auth_token: str | None, mqtt: 
 
         def _resolve_device(self, requested: str | None) -> str | None:
             """The device a request is about: the one named, or the only one that has reported.
-            Sends the error reply and returns None when that is ambiguous."""
+            Sends the error reply and returns None when that is ambiguous. Unnamed reports
+            (a hand-made test, say) do not get in the way of a collector that gives its name."""
             if requested:
                 return requested
             known = [d["deviceId"] for d in store.devices()]
+            known = [d for d in known if d != UNNAMED_DEVICE] or known
             if len(known) == 1:
                 return known[0]
             if not known:
@@ -229,13 +240,13 @@ def make_handler(store: StatusStore, quiet: bool, auth_token: str | None, mqtt: 
             return self._reject_unread_body(404, "not found")
 
         def _post_status(self, path_device: str | None):
-            """Stores a report. POST /status takes the device from the body alone."""
+            """Stores a report. The device is the one in the path, else in the body, else unnamed."""
             body, ok = self._read_json_body()
             if not ok:
                 return None
             if error := validate_status(body):
                 return self._error(400, error)
-            device_id = body["deviceId"]
+            device_id = body.setdefault("deviceId", path_device or UNNAMED_DEVICE)
             if path_device and device_id != path_device:
                 return self._error(409, "deviceId in body does not match URL")
             received = store.add(device_id, body)

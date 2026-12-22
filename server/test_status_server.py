@@ -41,10 +41,10 @@ def http(base, method, path, body=None, headers=None):
 
 class FakeBroker:
     """Just enough of an MQTT broker for the control path, with the device built in:
-    a command published on gmsl/<id>/cmd is answered on gmsl/<id>/cmd/ack the way the
+    a command published on video/control (or gmsl/<id>/cmd) is answered on <topic>/ack the way the
     collector answers it (unless `online` is False, which models a disconnected device)."""
 
-    KNOWN = {"start_recording", "stop_recording", "set_fps", "ping"}
+    KNOWN = {"start", "stop", "set_fps", "ping"}
 
     def __init__(self):
         self.online = True
@@ -97,7 +97,7 @@ class FakeBroker:
         with self._lock:
             self.commands.append((topic, message))
             subs = [c for c, t in self._subs if t == topic + "/ack"]
-        if not self.online or not topic.endswith("/cmd"):
+        if not self.online or not (topic == "video/control" or topic.endswith("/cmd")):
             return
         ok = message["command"] in self.KNOWN
         ack = {"id": message["id"], "command": message["command"], "ok": ok,
@@ -332,14 +332,14 @@ class ControlTest(unittest.TestCase):
     def test_start_and_stop_reach_the_device(self):
         code, body = http(self.base, "POST", "/control", {"command": "stop"})
         self.assertEqual(code, 200, body)
-        self.assertEqual(body["command"], "stop_recording")
+        self.assertEqual(body["command"], "stop")
         self.assertTrue(body["ack"]["ok"])
         self.assertEqual(http(self.base, "POST", "/control", {"command": "start"})[0], 200)
 
         topics = [t for t, _ in self.broker.commands]
-        self.assertEqual(topics, ["gmsl/cam-a/cmd", "gmsl/cam-a/cmd"])
+        self.assertEqual(topics, ["video/control", "video/control"], "the control topic of the assignment")
         sent = self.broker.commands[0][1]
-        self.assertEqual(sent["command"], "stop_recording")
+        self.assertEqual((sent["command"], sent["deviceId"]), ("stop", "cam-a"))
         self.assertTrue(sent["id"], "a request id so the ack can be matched")
         self.assertEqual(body["ack"]["id"], sent["id"], "the stray ack for another id was skipped")
 
@@ -350,9 +350,14 @@ class ControlTest(unittest.TestCase):
 
     def test_device_scoped_route(self):
         self.assertEqual(http(self.base, "POST", "/api/v1/devices/cam-z/control", {"command": "ping"})[0], 200)
-        self.assertEqual(self.broker.commands[-1][0], "gmsl/cam-z/cmd")
+        self.assertEqual(self.broker.commands[-1][1]["deviceId"], "cam-z")
         self.assertEqual(http(self.base, "POST", "/api/v1/devices/cam-z/control",
                               {"command": "ping", "deviceId": "cam-a"})[0], 409)
+
+    def test_control_topic_can_be_per_device(self):
+        settings = MqttSettings("127.0.0.1", self.broker.port, timeout_sec=1.0, control_topic="gmsl/{deviceId}/cmd")
+        self.assertTrue(mqtt_control.send_command(settings, "cam-a", "ping")["ok"])
+        self.assertEqual(self.broker.commands[-1][0], "gmsl/cam-a/cmd")
 
     def test_rejected_command_is_422(self):
         code, body = http(self.base, "POST", "/control", {"command": "self_destruct"})

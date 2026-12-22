@@ -53,6 +53,10 @@ std::variant<ControlCommand, std::string> parseControlCommand(std::string_view p
         else if (id->is_number_integer()) cmd.requestId = std::to_string(id->get<long long>());
         else return std::string("'id' must be a string or integer");
     }
+    if (const auto device = j.find("deviceId"); device != j.end()) {
+        if (!device->is_string()) return std::string("'deviceId' must be a string");
+        cmd.deviceId = device->get<std::string>();
+    }
     if (const auto params = j.find("params"); params != j.end()) {
         if (!params->is_object()) return std::string("'params' must be an object");
         cmd.params = *params;

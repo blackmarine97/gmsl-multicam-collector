@@ -16,6 +16,13 @@ TEST(SharedControlTopic, BareWordsBecomeCommands) {
     EXPECT_EQ(normalizeSharedCommand(""), "");
 }
 
+TEST(SharedControlTopic, CommandsMayNameTheirDevice) {
+    const auto named = parseControlCommand(R"({"command":"stop","deviceId":"rig3"})");
+    EXPECT_EQ(std::get<ControlCommand>(named).deviceId, "rig3");
+    EXPECT_EQ(std::get<ControlCommand>(parseControlCommand(R"({"command":"stop"})")).deviceId, "");
+    EXPECT_TRUE(std::holds_alternative<std::string>(parseControlCommand(R"({"command":"stop","deviceId":7})")));
+}
+
 namespace {
 /// Hand-written fake: records calls, lets tests script rejections.
 class FakeControl final : public IRecordingControl {

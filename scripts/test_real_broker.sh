@@ -117,7 +117,12 @@ sleep 2.5
 STATUS="$(api GET /status)"
 check "GET /status returns the device" "$STATUS" "\"deviceId\": \"$DEVICE\""
 check "status lists saved files" "$STATUS" "\"file\": \"ch0/ch0_seg"
+mosquitto_sub "${A[@]}" -t video/control -C 1 -W 4 > control_topic.txt 2>&1 &
+WATCH=$!
+sleep 0.3
 check "POST /control stop is carried out" "$(api POST /control '{"command":"stop"}')" '"ok": true'
+wait "$WATCH"
+check "POST /control goes out on video/control" "$(cat control_topic.txt)" "\"deviceId\": \"$DEVICE\""
 sleep 1
 check "the next report shows idle" "$(api GET /status)" '"state": "idle"'
 check "POST /control start is carried out" "$(api POST /control '{"command":"start"}')" "200 "

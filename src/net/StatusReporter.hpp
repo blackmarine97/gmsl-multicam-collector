@@ -28,7 +28,8 @@ struct ReporterStats {
     std::string lastError;
 };
 
-/// Periodically POSTs the device status. Network problems never propagate into
+/// Periodically POSTs the device status, the first time soon after start so the server
+/// knows the device before a whole interval has passed. Network problems never propagate into
 /// the capture pipeline: failures are counted, logged once per streak, and the
 /// interval backs off exponentially (x2 per failure, capped) until the server
 /// is back.
@@ -37,6 +38,9 @@ public:
     StatusReporter(IStatusProvider& provider, IHttpClient& http, std::string path, std::chrono::milliseconds interval,
                    std::chrono::milliseconds maxBackoff = std::chrono::seconds(60));
     ~StatusReporter();
+
+    /// Wait before the first report: long enough for fps and sync figures to mean something.
+    static constexpr std::chrono::milliseconds kFirstReportDelay{1000};
 
     void start();
     /// Sends one last report (best effort) and joins.

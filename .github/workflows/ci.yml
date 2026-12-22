@@ -106,8 +106,8 @@ jobs:
           docker compose up --build -d collector
       - name: Status reports reach the server
         run: |
-          # The first report comes after the 20 s reporting interval.
-          for i in $(seq 1 30); do
+          # The first report comes about 1 s after the collector starts.
+          for i in $(seq 1 10); do
             curl -fs http://localhost:8080/status > status.json && break
             sleep 2
           done

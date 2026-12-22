@@ -139,7 +139,7 @@ mkdir -p output-docker && HOST_UID=$(id -u) HOST_GID=$(id -g) docker compose up 
 | `collector` | — | The collector. Writes to `./output-docker` |
 | `status-mock` (profile `mock`) | http://localhost:4010 | Prism mock server generated from `openapi.yaml` alone (contract check) |
 
-The collector reports its status to the server with `POST /status` every 20 s (`status.intervalSec`, 20–30 s). Read the latest one, including fps, queue lengths, the saved files (`storage.files`), sync and sensor status:
+The collector reports its status to the server with `POST /status` about 1 s after it starts and then every 20 s (`status.intervalSec`, 20–30 s). Read the latest one, including fps, queue lengths, the saved files (`storage.files`), sync and sensor status:
 
 ```bash
 curl -s http://localhost:8080/status
@@ -151,7 +151,7 @@ The three sections of the assignment's example are all a report needs. Without a
 curl -s -X POST http://localhost:8080/status -H 'Content-Type: application/json' -d '{"channel_status":[{"id":0,"fps":28,"queue_length":5}],"sync_status":{"max_offset_ms":1.8,"locked":true},"sensor_status":{"temperature":24.5,"humidity":60.2,"acceleration":0.03}}'
 ```
 
-Control through the server: `POST /control` publishes the command to the collector over MQTT and returns the collector's ack (`start` and `stop` start and stop recording; any command in the table below passes through by name):
+Control through the server: `POST /control` publishes the command on the MQTT topic `video/control`, addressed to the collector by `deviceId`, and returns the collector's ack (`start` and `stop` start and stop recording; any command in the table below passes through by name):
 
 ```bash
 curl -s -X POST http://localhost:8080/control -H 'Content-Type: application/json' -d '{"command":"stop"}'
@@ -169,7 +169,7 @@ curl -s -X POST http://localhost:8080/control -H 'Content-Type: application/json
 | 502 / 503 | Broker unreachable / server started without `--mqtt-host` |
 | 400 / 404 | Invalid body or several devices and no `deviceId` / no device has reported yet |
 
-With several collectors, name one: `?deviceId=` on `GET /status`, `"deviceId"` in the `POST /control` body. Before the first report (20 s after start), name the device too.
+With several collectors, name one: `?deviceId=` on `GET /status`, `"deviceId"` in the `POST /control` body. Name it too when the server has just restarted and no report has arrived yet.
 
 The same commands can also go straight to the broker, without the server:
 
@@ -195,13 +195,13 @@ MQTT topics:
 | Topic | Direction | Content |
 |---|---|---|
 | `video/status` | collector → | Status document every 5 s (`mqtt.statusIntervalSec`), retained |
-| `video/control` | → collector | `start`, `stop` as a bare word, or any command as JSON; ack on `video/control/ack` |
-| `gmsl/<deviceId>/cmd` | → collector | Command JSON addressed to one device (used by `POST /control`) |
+| `video/control` | → collector | `start`, `stop` as a bare word, or any command as JSON; ack on `video/control/ack`. `POST /control` publishes here |
+| `gmsl/<deviceId>/cmd` | → collector | Command JSON for one device |
 | `gmsl/<deviceId>/cmd/ack` | collector → | Ack for each command |
 | `gmsl/<deviceId>/online` | collector → | `true` / `false`, retained, Last Will |
 | `gmsl/<deviceId>/event` | collector → | Channel down / recovered |
 
-`video/status` and `video/control` are the topics the assignment names. They are not per device, so with several collectors on one broker give each its own (`mqtt.statusTopic`, `mqtt.controlTopic`; empty disables one).
+`video/status` and `video/control` are the topics the assignment names. Several collectors can share `video/control`: a command with a `"deviceId"` is obeyed and answered by that one only, and one without it by all of them. `video/status` holds the last document of whichever collector published it, so give each its own topic there (`mqtt.statusTopic`; `mqtt.controlTopic` can be changed too, and the server follows with `--mqtt-control-topic`, for example `gmsl/{deviceId}/cmd`).
 
 ```bash
 docker compose exec mosquitto mosquitto_pub -t video/control -m stop
@@ -291,12 +291,12 @@ scripts/run_tests.sh --sanitize
 
 | Suite | Count | Covers |
 |---|---|---|
-| C++ unit (`-L unit`) | 198 | Queue, buffer pool, histogram, sync algorithm (incl. an arrival-order-independence property test), sync window and `locked`, sync log files and sensor files split at the video's segment boundaries, channel supervisor, MP4 muxer, retention, saved-file list, pixel formats, device camera (fake device), file/webcam/network sources (fake device, manual trigger), asynchronous segment writer (ordering, error hand-off, close waits), CSV sensor replay, Prometheus format, segment scheduler, MQTT codec (byte-exact against the spec), command parsing & dispatch, controller input validation, sensors, x264 (SPS/PPS/IDR), channel recorder, recording dispatcher (sets over the skew limit), stage threads (exceptions reach the owner), status reporter (backoff), config & CLI (incl. the 20–30 s report interval) |
+| C++ unit (`-L unit`) | 200 | Queue, buffer pool, histogram, sync algorithm (incl. an arrival-order-independence property test), sync window and `locked`, sync log files and sensor files split at the video's segment boundaries, channel supervisor, MP4 muxer, retention, saved-file list, pixel formats, device camera (fake device), file/webcam/network sources (fake device, manual trigger), asynchronous segment writer (ordering, error hand-off, close waits), CSV sensor replay, Prometheus format, segment scheduler, MQTT codec (byte-exact against the spec), command parsing & dispatch, controller input validation, sensors, x264 (SPS/PPS/IDR), channel recorder, recording dispatcher (sets over the skew limit), stage threads (exceptions reach the owner), status reporter (backoff), config & CLI (incl. the 20–30 s report interval) |
 | C++ integration (`-L integration`) | 43 | Full pipeline (skew, splitting and bitstream verified from files), channel recovery after a link failure, metrics endpoint, missing V4L2 devices, FSYNC vs free-run, margin under 2× jitter, HTTP reporting (in-process server; capture unaffected when the server is down), MQTT (fake broker over real TCP: command & ack, reconnect & resubscribe, keep-alive, remote control of a running pipeline, `video/status` and `video/control`), libcurl client, real ffmpeg (decoding, sample files through the whole pipeline with zero partial sets, a live UDP stream, an HLS playlist, an RTSP camera that drops its connection; skipped without ffmpeg), OpenCV device (colours and scaling of a decoded clip, missing camera) |
 | Python tools | 11 | `scripts/test_verify_tools.py`: `verify_sync.py`, `inspect_h264.py` and `align_sensors.py` give the right verdict on synthetic runs (a log without video, a 60 fps run, a half-written manifest row, a limit for a sensor without data) |
-| Python | 30 | Status server contract tests (`server/test_status_server.py`): `POST /status` (incl. the assignment's example as printed), `GET /status`, `POST /control` against an in-process MQTT broker that answers like the collector (ack matching, rejection, device offline, broker down), MQTT encoding |
+| Python | 31 | Status server contract tests (`server/test_status_server.py`): `POST /status` (incl. the assignment's example as printed), `GET /status`, `POST /control` against an in-process MQTT broker that answers like the collector (ack matching, rejection, device offline, broker down), MQTT encoding |
 | Python smoke | 39 checks | Whole system with real processes (`scripts/smoke_test.py`): starts the status server and collector as separate processes and checks exit codes, output files, `verify_sync.py`, `inspect_h264.py`, reports received by the server, `run_summary.json`, rejection of invalid config, graceful shutdown on SIGINT, MP4 output, the storage limit, and restarts keeping earlier recordings |
-| Real broker | 28 checks, 37 with TLS | `scripts/test_real_broker.sh` against real Mosquitto: commands, events, `video/status` and `video/control`, broker restart, Last Will, and `GET /status` / `POST /control` from the status server through the broker to a running collector; a TLS build adds MQTT over TLS and HTTPS, including rejected certificates and tokens |
+| Real broker | 29 checks, 38 with TLS | `scripts/test_real_broker.sh` against real Mosquitto: commands, events, `video/status` and `video/control`, broker restart, Last Will, and `GET /status` / `POST /control` from the status server through the broker to a running collector; a TLS build adds MQTT over TLS and HTTPS, including rejected certificates and tokens |
 
 The smoke test can also be run on its own (defaults: 4ch, 1920×1080, 30 fps, 8 s):
 
@@ -304,13 +304,13 @@ The smoke test can also be run on its own (defaults: 4ch, 1920×1080, 30 fps, 8 
 python3 scripts/smoke_test.py --bin build/src/gmsl_collector
 ```
 
-All 241 C++ tests pass in Release (with and without TLS), **AddressSanitizer + UBSan** and **ThreadSanitizer** builds, with zero sanitizer reports. The GCC 11 TSan false positive on `condition_variable::wait_for` and its workaround are described in [DEVLOG §6](docs/DEVLOG.md#6-threadsanitizer가-경고-450개를-냈다-도구-버그-확인과-우회).
+All 243 C++ tests pass in Release (with and without TLS), **AddressSanitizer + UBSan** and **ThreadSanitizer** builds, with zero sanitizer reports. The GCC 11 TSan false positive on `condition_variable::wait_for` and its workaround are described in [DEVLOG §6](docs/DEVLOG.md#6-threadsanitizer가-경고-450개를-냈다-도구-버그-확인과-우회).
 
-**Coverage**: the C++ tests execute **90.7 %** of the 4,348 lines in `src/` (measured without libcurl, so its client is not included; `main.cpp` runs only in the smoke test and is not counted).
+**Coverage**: the C++ tests execute **90.7 %** of the 4,346 lines in `src/` (measured without libcurl, so its client is not included; `main.cpp` runs only in the smoke test and is not counted).
 
 | app | capture | codec | control | core | net | sensor | storage | sync |
 |---|---|---|---|---|---|---|---|---|
-| 89.0 % | 83.6 % | 89.2 % | 92.5 % | 93.2 % | 91.4 % | 96.1 % | 95.6 % | 96.4 % |
+| 89.0 % | 83.6 % | 89.2 % | 92.7 % | 93.2 % | 91.4 % | 95.9 % | 95.6 % | 96.4 % |
 
 The largest gaps are `V4l2Device.cpp` (12.5 %) and the camera part of `OpenCvVideoDevice.cpp` (63.1 % overall), which need a real camera. CI fails below 85 %. The script needs only GCC's `gcov`:
 

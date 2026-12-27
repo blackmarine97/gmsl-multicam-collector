@@ -84,6 +84,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "503":
+          description: The device is new and the server already keeps as many devices as it can
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
       security:
         - {}
         - bearerAuth: []
@@ -195,6 +201,12 @@ paths:
                 $ref: "#/components/schemas/Error"
         "401":
           description: The server requires a bearer token and it is missing or wrong
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: The device is new and the server already keeps as many devices as it can
           content:
             application/json:
               schema:

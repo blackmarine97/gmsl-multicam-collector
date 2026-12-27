@@ -114,6 +114,44 @@ TEST(MqttCodec, ParserRejectsMalformedLength) {
     EXPECT_THROW(p.next(), ProtocolError);
 }
 
+/// Regression: the 64 KB command limit was checked only after the whole message, up to
+/// 256 MB, had been collected in memory.
+TEST(MqttCodec, OversizedPublishIsCutAndTheStreamGoesOn) {
+    PublishMessage big;
+    big.topic = "video/control";
+    big.payload.assign(3 * 1024 * 1024, 'x');
+    big.qos = 1;
+    big.packetId = 7;
+    Bytes stream = encodePublish(big);
+    const Bytes ping = encodePingResp();
+    stream.insert(stream.end(), ping.begin(), ping.end());
+    for (const std::size_t chunk : {std::size_t{4096}, std::size_t{1'000'003}, stream.size()}) {
+        PacketParser p;
+        std::vector<Packet> packets;
+        std::size_t most = 0;
+        for (std::size_t at = 0; at < stream.size(); at += chunk) {
+            p.feed(stream.data() + at, std::min(chunk, stream.size() - at));
+            while (auto pkt = p.next()) packets.push_back(std::move(*pkt));
+            most = std::max(most, p.buffered());
+        }
+        ASSERT_EQ(packets.size(), 2u) << chunk;
+        const auto msg = decodePublish(packets[0]);
+        EXPECT_EQ(msg.topic, "video/control");
+        EXPECT_EQ(msg.packetId, 7) << "it can still be acknowledged";
+        EXPECT_GT(msg.payload.size(), 64u * 1024) << "still over the command limit, so it is refused";
+        EXPECT_EQ(packets[1].type, PacketType::PingResp);
+        EXPECT_LE(most, std::max(chunk, kMaxIncomingBytes + 8)) << "never holds the whole message";
+        EXPECT_EQ(p.buffered(), 0u);
+    }
+}
+
+TEST(MqttCodec, OversizedPacketsOfOtherTypesAreAProtocolError) {
+    PacketParser p;
+    const Bytes subAck = {0x90, 0xFF, 0xFF, 0xFF, 0x7F};
+    p.feed(subAck.data(), subAck.size());
+    EXPECT_THROW(p.next(), ProtocolError);
+}
+
 TEST(MqttCodec, TruncatedBodyThrows) {
     Packet p{PacketType::Publish, 0, {0x00, 0x10, 'a'}};  // says 16-byte topic, has 1
     EXPECT_THROW(decodePublish(p), ProtocolError);

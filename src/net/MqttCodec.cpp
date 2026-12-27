@@ -219,7 +219,11 @@ std::vector<std::uint8_t> decodeSubAck(const Packet& p, std::uint16_t& packetId)
     return codes;
 }
 
-void PacketParser::feed(const std::uint8_t* data, std::size_t size) { buffer_.insert(buffer_.end(), data, data + size); }
+void PacketParser::feed(const std::uint8_t* data, std::size_t size) {
+    const std::size_t skipped = std::min(skip_, size);
+    skip_ -= skipped;
+    buffer_.insert(buffer_.end(), data + skipped, data + size);
+}
 
 std::optional<Packet> PacketParser::next() {
     if (buffer_.size() < 2) return std::nullopt;
@@ -236,15 +240,22 @@ std::optional<Packet> PacketParser::next() {
         if ((byte & 0x80) == 0) break;
     }
     const std::size_t headerSize = pos + 1;
-    if (buffer_.size() < headerSize + length) return std::nullopt;
-
     const std::uint8_t typeNibble = buffer_[0] >> 4;
     if (typeNibble == 0 || typeNibble == 15) throw ProtocolError("reserved packet type");
+    std::size_t dropped = 0;
+    if (length > kMaxIncomingBytes) {
+        if (static_cast<PacketType>(typeNibble) != PacketType::Publish) throw ProtocolError("packet too large");
+        dropped = length - kMaxIncomingBytes;
+        length = kMaxIncomingBytes;
+    }
+    if (buffer_.size() < headerSize + length) return std::nullopt;
 
     Packet p{static_cast<PacketType>(typeNibble), static_cast<std::uint8_t>(buffer_[0] & 0x0F),
              Bytes(buffer_.begin() + static_cast<std::ptrdiff_t>(headerSize),
                    buffer_.begin() + static_cast<std::ptrdiff_t>(headerSize + length))};
-    buffer_.erase(buffer_.begin(), buffer_.begin() + static_cast<std::ptrdiff_t>(headerSize + length));
+    const std::size_t droppedNow = std::min(dropped, buffer_.size() - headerSize - length);
+    buffer_.erase(buffer_.begin(), buffer_.begin() + static_cast<std::ptrdiff_t>(headerSize + length + droppedNow));
+    skip_ = dropped - droppedNow;
     return p;
 }
 

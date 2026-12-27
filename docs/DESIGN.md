@@ -45,50 +45,54 @@
 
 ### 2.1 데이터 흐름
 
+**영상**: 캡처 → 동기화 → 인코딩 → 저장. 단계마다 스레드가 다르고, 사이는 모두 큐(`BoundedQueue`)로 잇습니다.
+
 ```mermaid
-flowchart LR
-    subgraph Capture["캡처 (채널당 스레드)"]
-        T[FsyncTriggerGenerator<br/>30 Hz 공유 펄스]
-        C0[Camera ch0]
-        C1[Camera ch1]
-        C2[Camera ch2]
-        C3[Camera ch3]
-        T -. pulse .-> C0 & C1 & C2 & C3
+flowchart TB
+    subgraph Capture["① 캡처: 채널마다 스레드 1개"]
+        T["FsyncTriggerGenerator<br/>30 Hz 공유 펄스"]
+        C0["ch0"]
+        C1["ch1"]
+        C2["ch2"]
+        C3["ch3"]
+        T -. 펄스 .-> C0 & C1 & C2 & C3
     end
-
-    Q1[["BoundedQueue&lt;VideoFrame&gt;<br/>MPSC · DropOldest"]]
+    Q1[["캡처 큐 · DropOldest"]]
     C0 & C1 & C2 & C3 --> Q1
-
-    subgraph Sync["동기화 (1 스레드)"]
-        S[SyncStage → FrameSynchronizer]
+    subgraph Sync["② 동기화: 스레드 1개"]
+        S["SyncStage → FrameSynchronizer<br/>묶기 · skew 판정"]
+        D["RecordingDispatcher<br/>세그먼트 번호 · 녹화 on/off"]
+        L["SyncMonitor · SyncCsvLogger<br/>통계 · sync_log_segN.csv"]
+        S --> D
+        S --> L
     end
     Q1 --> S
-
-    S -->|SyncedFrameSet| M[SyncMonitor<br/>skew 통계]
-    S -->|SyncedFrameSet| L[SyncCsvLogger<br/>sync/sync_log_segN.csv]
-    S -->|SyncedFrameSet| D[RecordingDispatcher<br/>녹화 on/off · 세그먼트 번호 · IDR 요청]
-
-    subgraph Encode["인코딩·저장 (채널당 스레드)"]
-        R0[ChannelRecorder ch0<br/>x264 → .h264]
-        R1[ChannelRecorder ch1]
-        R2[ChannelRecorder ch2]
-        R3[ChannelRecorder ch3]
+    subgraph Encode["③ 인코딩: 채널마다 스레드 1개"]
+        R["ChannelRecorder → X264Encoder"]
     end
-    D -->|"Queue · Block"| R0 & R1 & R2 & R3
-
-    subgraph Sensors["센서"]
-        SS[SensorSampler<br/>EDF 1 스레드] --> SR[SensorRecorder<br/>Queue · 스레드 · CSV]
-        SS --> SC[SensorSnapshotCache]
+    D -->|"채널별 큐 · Block"| R
+    subgraph Store["④ 저장: 채널마다 스레드 1개"]
+        W["AsyncSegmentWriter → SegmentFileWriter<br/>.h264 / .mp4 · .frames.csv · segments.csv"]
     end
+    R -->|"채널별 큐 · Block"| W
+```
 
-    subgraph Net["원격"]
-        AG[StatusAggregator] --> RP[StatusReporter] -->|HTTP POST| SV[(status-server<br/>OpenAPI)]
-        BR[(MQTT broker)] -->|gmsl/id/cmd<br/>video/control| MC[MqttClient] --> CH[MqttControlChannel] --> CD[CommandDispatcher] --> RC[RecordingController]
-        CH -->|cmd/ack<br/>video/status| BR
-        AG -. 5초마다 .-> CH
-    end
-    RC -. 제어 .-> T & D & R0
-    M & SC -. 읽기 .-> AG
+**센서와 원격 통신**
+
+```mermaid
+flowchart TB
+    SS["SensorSampler<br/>스레드 1개"] -->|큐| SR["SensorRecorder<br/>스레드 1개 · CSV"]
+    SS --> SC["SensorSnapshotCache<br/>최신 값"]
+    P["영상 파이프라인 통계"] -. 읽기 .-> AG["StatusAggregator"]
+    SC -. 읽기 .-> AG
+    AG --> RP["StatusReporter"]
+    RP -->|"POST /status"| SV[("status-server<br/>OpenAPI")]
+    AG -->|"5초마다"| CH["MqttControlChannel"]
+    CH -->|"video/status · ack"| BR[("Mosquitto")]
+    SV -->|"POST /control → video/control"| BR
+    BR -->|명령| CH
+    CH --> CD["CommandDispatcher"] --> RC["RecordingController"]
+    RC -. 제어 .-> P
 ```
 
 ### 2.2 스레드 모델 (4채널 기준)
@@ -118,233 +122,336 @@ flowchart BT
     core["core<br/>Clock · BoundedQueue · FrameBufferPool<br/>Histogram · Logger · MediaTypes"]
     capture --> core
     sync --> core
+    capture -. 선택 .-> opencv[(OpenCV)]
     codec --> core
     codec --> x264[(libx264)]
     storage --> sync
+    storage -->|IVideoEncoder| codec
     storage --> core
     sensor --> storage
     control["control<br/>(전송 계층 무관)"] --> json[(nlohmann_json)]
     net --> control
     net --> core
     net --> httplib[(cpp-httplib)]
+    net -. 선택 .-> curl[(libcurl)]
+    net -. 선택 .-> ssl[(OpenSSL)]
     app["app (조립 루트)"] --> capture & sync & codec & storage & sensor & control & net
 ```
 
 - 모듈마다 정적 라이브러리를 하나씩 둡니다(`src/CMakeLists.txt`의 `gmsl_module`). 의존은 위쪽(추상)으로만 향하고 순환이 없습니다.
-- **구체 타입을 아는 곳은 `app/Application.cpp` 하나뿐**입니다. 나머지 모듈은 인터페이스(`IVideoSource`, `IVideoEncoder`, `ISegmentWriter`, `ISensorSource`, `IHttpClient`, `IRecordingControl`, `IStatusProvider`, `ISyncedSetListener`)에만 의존합니다.
+- **구현체를 고르는 곳은 `app/Application.cpp`(조립 루트)** 입니다. 파이프라인의 각 단계는 인터페이스(`IVideoSource`, `IVideoEncoder`, `ISegmentWriter`, `ISensorSource`, `IHttpClient`, `IRecordingControl`, `IStatusProvider`, `ISyncedSetListener`)에만 의존합니다. 예외가 하나 있습니다. 파일·웹캠·네트워크 소스는 자기가 쓸 `IVideoDevice`(ffmpeg 또는 OpenCV)를 직접 만들고, 테스트는 생성자로 가짜 장치를 넣습니다.
 - `control`은 MQTT를 모릅니다. 명령이 HTTP나 CLI로 들어와도 같은 `CommandDispatcher`를 그대로 씁니다.
-- x264와 httplib 헤더는 각각 `X264Encoder.cpp`, `HttpClient.cpp`에만 포함됩니다(pimpl). 서드파티 교체가 그 파일 안에서 끝납니다.
+- 서드파티 헤더는 그것을 감싸는 `.cpp`에만 포함됩니다(pimpl): x264는 `X264Encoder.cpp`, OpenCV는 `OpenCvVideoDevice.cpp`, libcurl은 `CurlHttpClient.cpp`, OpenSSL은 `TlsStream.cpp`, httplib은 `HttpClient.cpp`와 `MetricsServer.cpp`. nlohmann/json만 상태·명령 문서의 자료형이라 헤더에도 나옵니다.
 
 ## 4. 클래스 다이어그램
 
-### 4.1 캡처 · 동기화 · 저장
+한 장에 모두 담으면 읽기 어려워 역할별로 나눴습니다. 여러 그림에 나오는 클래스는 자세한 멤버를 한 곳에만 적습니다.
+
+### 4.1 영상 입력 (`IVideoSource`)
 
 ```mermaid
 classDiagram
-    direction LR
-    class IClock {
+    direction TB
+    class IVideoSource {
         <<interface>>
-        +now() TimestampNs
-        +sleepUntil(t)
+        +start(IFrameSink)
+        +stop()
+        +setFrameRate(fps)
+        +reconnect() bool
+        +stats() CameraStats
+        +finished() bool
     }
-    class SteadyClock
-    class ManualClock
-    IClock <|.. SteadyClock
-    IClock <|.. ManualClock
+    class SimulatedGmslCamera
+    class FileVideoSource
+    class LiveVideoSource {
+        <<abstract>>
+    }
+    class DeviceCamera {
+        캡처 스레드 · 재연결 · 색 변환
+    }
+    class WebcamVideoSource
+    class NetworkStreamVideoSource
+    IVideoSource <|.. SimulatedGmslCamera
+    IVideoSource <|.. FileVideoSource
+    IVideoSource <|.. LiveVideoSource
+    IVideoSource <|.. DeviceCamera
+    LiveVideoSource <|-- WebcamVideoSource
+    LiveVideoSource <|-- NetworkStreamVideoSource
+    LiveVideoSource *-- DeviceCamera
+```
 
+프레임을 실제로 읽는 부분은 `IVideoDevice` 뒤로 한 번 더 나눴습니다. 그래서 스레드와 재연결 코드(`DeviceCamera`)를 V4L2, 웹캠, 네트워크 스트림이 함께 씁니다.
+
+```mermaid
+classDiagram
+    direction TB
+    class IVideoDevice {
+        <<interface>>
+        +open()
+        +next(buffer, timeoutMs) WaitResult
+        +release(index)
+        +close()
+    }
     class ITriggerSource {
         <<interface>>
         +waitNext(lastSeen) optional~TriggerEvent~
     }
-    class FsyncTriggerGenerator {
-        -history_ deque~TriggerEvent~ (8)
-        +start() +stop()
-        +setFrameRate(fps)
+    class V4l2Device
+    class OpenCvVideoDevice {
+        cv VideoCapture
     }
-    ITriggerSource <|.. FsyncTriggerGenerator
-
-    class IVideoSource {
-        <<interface>>
-        +start(IFrameSink&)
+    class FfmpegVideoDevice {
+        ffmpeg 자식 프로세스
+    }
+    class FsyncTriggerGenerator {
+        +start()
         +stop()
         +setFrameRate(fps)
-        +stats() CameraStats
     }
-    class SimulatedGmslCamera {
-        -CameraSimConfig config_
-        -run()
-    }
-    IVideoSource <|.. SimulatedGmslCamera
+    DeviceCamera *-- IVideoDevice
+    FileVideoSource *-- IVideoDevice
+    FileVideoSource --> ITriggerSource
     SimulatedGmslCamera --> ITriggerSource
-    SimulatedGmslCamera --> FrameBufferPool
-    SimulatedGmslCamera --> IClock
+    IVideoDevice <|.. V4l2Device
+    IVideoDevice <|.. OpenCvVideoDevice
+    IVideoDevice <|.. FfmpegVideoDevice
+    ITriggerSource <|.. FsyncTriggerGenerator
+```
 
+| `video.backend` | 소스 | 장치 | 캡처 시각 |
+|---|---|---|---|
+| `simulated` (기본) | `SimulatedGmslCamera` | 없음 (테스트 패턴) | 펄스 + 센서별 오차 |
+| `file` | `FileVideoSource` | `FfmpegVideoDevice` | 펄스 |
+| `webcam` | `WebcamVideoSource` | `OpenCvVideoDevice` | 드라이버 |
+| `network` | `NetworkStreamVideoSource` | `FfmpegVideoDevice` | 도착 |
+| `v4l2` | `DeviceCamera` | `V4l2Device` | 드라이버 |
+
+### 4.2 센서 (`ISensorSource`)
+
+```mermaid
+classDiagram
+    direction TB
+    class ISensorSource {
+        <<interface>>
+        +descriptor() SensorDescriptor
+        +read(now) SensorSample
+    }
+    class CsvSensorSource {
+        CSV 재생
+    }
+    class SimulatedSensorSource {
+        <<abstract>>
+        -rng_ mt19937
+        #measure(now) vector~double~
+        #noise(stddev) double
+    }
+    class SimulatedTemperatureSensor
+    class SimulatedHumiditySensor
+    class SimulatedAccelerometer
+    ISensorSource <|.. CsvSensorSource
+    ISensorSource <|.. SimulatedSensorSource
+    SimulatedSensorSource <|-- SimulatedTemperatureSensor
+    SimulatedSensorSource <|-- SimulatedHumiditySensor
+    SimulatedSensorSource <|-- SimulatedAccelerometer
+    class SensorSampler {
+        +addSensor(ISensorSource)
+        +addSink(ISensorSampleSink)
+    }
+    class ISensorSampleSink {
+        <<interface>>
+        +onSample(SensorSample)
+    }
+    SensorSampler *-- "*" ISensorSource
+    SensorSampler --> "*" ISensorSampleSink
+    ISensorSampleSink <|.. SensorRecorder
+    ISensorSampleSink <|.. SensorSnapshotCache
+    SensorRecorder --> SegmentTimeline : 영상과 같은 경계
+```
+
+### 4.3 동기화
+
+```mermaid
+classDiagram
+    direction TB
     class IFrameSink {
         <<interface>>
         +onFrame(VideoFrame)
     }
     class SyncStage {
-        -BoundedQueue~VideoFrame~ input_
-        -FrameSynchronizer synchronizer_
-        +addListener(ISyncedSetListener&)
+        -input_ BoundedQueue~VideoFrame~
+        +addListener(ISyncedSetListener)
+        +finished() shared_future~void~
     }
-    IFrameSink <|.. SyncStage
-    SimulatedGmslCamera ..> IFrameSink : push
     class FrameSynchronizer {
         +push(VideoFrame) PushOutcome
         +poll(now) vector~SyncedFrameSet~
-        +flush()
+        +flush() vector~SyncedFrameSet~
     }
-    SyncStage *-- FrameSynchronizer
-
+    class StageThread {
+        예외를 future로 전달
+    }
     class ISyncedSetListener {
         <<interface>>
         +onSyncedSet(SyncedFrameSet)
     }
-    class SyncMonitor
+    class SyncMonitor {
+        +snapshot() SyncReport
+    }
     class SyncCsvLogger
+    class RecordingDispatcher
+    IVideoSource ..> IFrameSink : 프레임 전달
+    IFrameSink <|.. SyncStage
+    SyncStage *-- FrameSynchronizer
+    SyncStage *-- StageThread
+    SyncStage --> "*" ISyncedSetListener
+    ISyncedSetListener <|.. RecordingDispatcher
+    ISyncedSetListener <|.. SyncMonitor
+    ISyncedSetListener <|.. SyncCsvLogger
+```
+
+`SyncMonitor::snapshot()`이 과제의 "동기화 여부 확인 API"입니다. 상태 보고의 `sync_status`도 이 값으로 만듭니다.
+
+### 4.4 인코딩과 저장
+
+```mermaid
+classDiagram
+    direction TB
     class RecordingDispatcher {
         +setRecording(bool)
         +requestKeyframe()
         +dropSetsAbove(maxSkew)
     }
-    ISyncedSetListener <|.. SyncMonitor
-    ISyncedSetListener <|.. SyncCsvLogger
-    ISyncedSetListener <|.. RecordingDispatcher
-    SyncStage o-- "*" ISyncedSetListener
-
     class SegmentScheduler {
         +assign(ts) Assignment
         +setDuration(ns)
-        +reset()
     }
-    RecordingDispatcher --> SegmentScheduler
-    RecordingDispatcher --> "N" ChannelRecorder
-
     class ChannelRecorder {
-        -BoundedQueue~EncodeJob~ queue_
+        인코딩 스레드
+        -queue_ BoundedQueue~EncodeJob~
         +submit(EncodeJob)
-        +setBitrateKbps() +setFrameRate()
     }
     class IVideoEncoder {
         <<interface>>
         +open(EncoderSettings)
         +encode(frame, forceIdr) vector~EncodedPacket~
-        +flush()
+        +flush() vector~EncodedPacket~
     }
-    class X264Encoder {
-        -unique_ptr~Impl~ impl_
-    }
-    IVideoEncoder <|.. X264Encoder
     class ISegmentWriter {
         <<interface>>
         +open(SegmentInfo)
         +write(packet, FrameRecord)
         +close()
     }
-    class H264SegmentFileWriter
-    ISegmentWriter <|.. H264SegmentFileWriter
-    H264SegmentFileWriter --> SegmentManifest
+    class AsyncSegmentWriter {
+        저장 스레드
+        -queue_ BoundedQueue~Op~
+    }
+    class SegmentFileWriter {
+        <<abstract>>
+        .part로 쓰고 닫을 때 rename
+    }
+    RecordingDispatcher --> SegmentScheduler
+    RecordingDispatcher --> "N" ChannelRecorder
     ChannelRecorder *-- IVideoEncoder
     ChannelRecorder *-- ISegmentWriter
-    class AsyncSegmentWriter {
-        -BoundedQueue~Op~ queue_
-    }
+    IVideoEncoder <|.. X264Encoder
     ISegmentWriter <|.. AsyncSegmentWriter
+    ISegmentWriter <|.. SegmentFileWriter
     AsyncSegmentWriter *-- ISegmentWriter : 저장 스레드에서 호출
-    class StageThread {
-        +start(body)
-        +join()
-        +finished() shared_future~void~
-    }
-    SyncStage *-- StageThread
-    ChannelRecorder *-- StageThread
+    SegmentFileWriter <|-- H264SegmentFileWriter
+    SegmentFileWriter <|-- Mp4SegmentFileWriter
+    SegmentFileWriter --> SegmentManifest
 ```
 
-### 4.2 제어 · 네트워크 · 조립
+### 4.5 제어
 
 ```mermaid
 classDiagram
-    direction LR
-    class IRecordingControl {
-        <<interface>>
-        +startRecording() +stopRecording()
-        +setFrameRate(fps) string
-        +setSegmentDuration(s) string
-        +setBitrate(kbps) string
-        +requestKeyframe() +requestStatusReport()
+    direction TB
+    class MqttControlChannel {
+        명령 → dispatch → ack
+        +publishStatus(json)
+        +refuseCommands()
     }
-    class RecordingController {
-        -Targets targets_
-        입력 범위 검증 (신뢰 경계)
+    class CommandDispatcher {
+        +registerHandler(name, handler)
+        +dispatch(ControlCommand) CommandResult
     }
-    IRecordingControl <|.. RecordingController
-
     class ICommandHandler {
         <<interface>>
         +execute(params) CommandResult
     }
-    class CommandDispatcher {
-        -map~string, ICommandHandler~ handlers_
-        +registerHandler(name, handler)
-        +dispatch(ControlCommand) CommandResult
+    class IRecordingControl {
+        <<interface>>
+        +startRecording()
+        +stopRecording()
+        +setFrameRate(fps) string
+        +setSegmentDuration(s) string
+        +setBitrate(kbps) string
     }
-    CommandDispatcher o-- "*" ICommandHandler
-    class NumericSetter
-    class StartRecording
-    class ForceKeyframe
-    ICommandHandler <|.. NumericSetter
-    ICommandHandler <|.. StartRecording
-    ICommandHandler <|.. ForceKeyframe
-    NumericSetter --> IRecordingControl
-    StartRecording --> IRecordingControl
-
-    class MqttCodec {
-        <<pure functions>>
-        encodeConnect / decodePublish ...
-        PacketParser
+    class RecordingController {
+        입력 범위 검증
     }
-    class MqttClient {
-        +subscribe(topic) +publish(topic, payload)
-        +onMessage(handler)
-        재접속·keep-alive
-    }
-    MqttClient ..> MqttCodec
-    MqttClient --> TcpSocket
-    class MqttControlChannel {
-        cmd → dispatch → ack
-    }
-    MqttControlChannel --> MqttClient
     MqttControlChannel --> CommandDispatcher
+    CommandDispatcher *-- "*" ICommandHandler
+    ICommandHandler <|.. StartRecording
+    ICommandHandler <|.. StopRecording
+    ICommandHandler <|.. NumericSetter
+    StartRecording --> IRecordingControl
+    StopRecording --> IRecordingControl
+    NumericSetter --> IRecordingControl
+    IRecordingControl <|.. RecordingController
+```
 
+`ForceKeyframe`, `ReportStatus`, `Ping`, `Help`, `InjectLinkFailure`도 같은 방식의 `ICommandHandler`입니다.
+
+### 4.6 네트워크
+
+```mermaid
+classDiagram
+    direction TB
     class IStatusProvider {
         <<interface>>
         +collectStatus() json
     }
-    class StatusAggregator
-    IStatusProvider <|.. StatusAggregator
+    class StatusReporter {
+        주기 보고 · 지수 백오프
+        +requestImmediateReport()
+    }
     class IHttpClient {
         <<interface>>
         +postJson(path, body) HttpResponse
     }
-    class HttpLibClient
-    IHttpClient <|.. HttpLibClient
-    class StatusReporter {
-        +start() +stop() +requestImmediateReport()
-        지수 백오프
+    class CurlHttpClient {
+        libcurl · 기본
     }
+    class HttpLibClient {
+        libcurl 없이 빌드할 때
+    }
+    IStatusProvider <|.. StatusAggregator
     StatusReporter --> IStatusProvider
     StatusReporter --> IHttpClient
-
-    class Application {
-        조립 루트: 생성 · 시작 순서 · 종료 순서
+    IHttpClient <|.. CurlHttpClient
+    IHttpClient <|.. HttpLibClient
+    class MqttClient {
+        재접속 · keep-alive
+        +subscribe(topic)
+        +publish(topic, payload, retain) bool
     }
-    Application *-- RecordingController
-    Application *-- CommandDispatcher
-    Application *-- MqttControlChannel
-    Application *-- StatusReporter
-    Application *-- StatusAggregator
+    class MqttCodec {
+        순수 함수
+    }
+    class IByteStream {
+        <<interface>>
+    }
+    MqttControlChannel --> MqttClient
+    MqttClient ..> MqttCodec
+    MqttClient *-- IByteStream
+    IByteStream <|.. TcpSocket
+    IByteStream <|.. TlsStream
 ```
+
+이 객체들을 만들고 연결하며 시작·종료 순서를 정하는 곳은 `Application`입니다(§6.3).
 
 ## 5. 동기화 설계
 
@@ -435,71 +542,73 @@ push(frame):
 
 ### 6.1 프레임 한 세트의 일생
 
+**캡처에서 동기화까지** (채널은 둘만 그렸습니다)
+
 ```mermaid
 sequenceDiagram
     autonumber
     participant T as FsyncTrigger
     participant C0 as Camera ch0
     participant C1 as Camera ch1
-    participant Q as Sync input queue
-    participant S as SyncStage/Synchronizer
-    participant D as RecordingDispatcher
-    participant SC as SegmentScheduler
-    participant R0 as ChannelRecorder ch0
-    participant W as H264SegmentFileWriter
+    participant Q as 캡처 큐
+    participant S as SyncStage
 
-    T->>T: sleepUntil(t_k)
-    T-->>C0: pulse k (t_k) notify_all
-    T-->>C1: pulse k (t_k)
-    C0->>C0: capture = t_k + offset0 + jitter<br/>render (pooled buffer)
-    C1->>C1: capture = t_k + offset1 + jitter
-    Note over C0,C1: 전송 지연 3~15 ms (채널·프레임마다 다름)
-    C1->>Q: push(frame ch1)   ← 먼저 도착할 수도 있음
-    C0->>Q: push(frame ch0)
-    Q->>S: popFor(2ms)
-    S->>S: push → poll(now): cluster 완성?
-    S->>D: onSyncedSet(set k)  (Monitor, CsvLogger에도 전달)
-    D->>SC: assign(set.referenceTs)
-    SC-->>D: segment n (새 세그먼트 여부)
-    D->>R0: submit(EncodeJob{frame, set k, segment n})
-    R0->>R0: segment 바뀌면 encoder.open() → IDR
-    R0->>W: write(packet, {setId, captureTs})
+    T-->>C0: 펄스 k
+    T-->>C1: 펄스 k
+    C0->>C0: 캡처 시각 =<br/>펄스 + 오차
+    C1->>C1: 캡처 시각 =<br/>펄스 + 오차
+    Note over C0,C1: 전송 지연 3~15 ms<br/>(채널·프레임마다 다름)
+    C1->>Q: push (먼저 올 수도 있음)
+    C0->>Q: push
+    Q->>S: popFor(2 ms)
+    S->>S: 묶기 → skew 판정
+```
+
+**동기화에서 저장까지** (채널 하나)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant S as SyncStage
+    participant D as Recording<br/>Dispatcher
+    participant R as ChannelRecorder<br/>(인코딩 스레드)
+    participant W as AsyncSegmentWriter<br/>(저장 스레드)
+    participant F as 세그먼트 파일
+
+    S->>D: onSyncedSet(세트 k)
+    D->>D: SegmentScheduler.assign<br/>→ 세그먼트 n
+    D->>R: submit(프레임, k, n)
+    R->>R: n이 바뀌면 인코더를<br/>새로 열어 IDR로 시작
+    R->>R: x264 인코딩
+    R->>W: write (큐에 넣고 반환)
+    W->>F: 파일에 쓰기
+    Note over R,W: 세그먼트가 끝나면 close()가<br/>저장 완료를 future로 기다림
 ```
 
 ### 6.2 MQTT 명령 처리 (`set_fps`)
 
 ```mermaid
 sequenceDiagram
-    participant Op as 운영자
+    autonumber
     participant B as MQTT broker
-    participant M as MqttClient (I/O 스레드)
-    participant CH as MqttControlChannel
-    participant P as parseControlCommand
-    participant D as CommandDispatcher
-    participant H as NumericSetter("fps")
-    participant RC as RecordingController
-    participant T as FsyncTrigger
-    participant R as ChannelRecorder×N
+    participant CH as MqttControl<br/>Channel
+    participant D as Command<br/>Dispatcher
+    participant RC as Recording<br/>Controller
+    participant P as 트리거 ·<br/>레코더
 
-    Op->>B: PUBLISH gmsl/dev/cmd {"id":"r1","command":"set_fps","params":{"fps":25}} QoS1
-    B->>M: PUBLISH (packetId)
-    M->>B: PUBACK
-    M->>CH: onMessage
-    CH->>P: payload
-    P-->>CH: ControlCommand | 오류 문자열
-    CH->>D: dispatch(cmd)
-    D->>H: execute(params)
-    H->>RC: setFrameRate(25)
-    RC->>RC: 범위 검사 [20, 30]
-    RC->>T: setFrameRate(25)  → 다음 펄스부터 모든 채널 동시 적용
-    RC->>R: setFrameRate(25)  → 다음 세그먼트 인코더 레이트 제어
-    RC-->>H: "" (성공)
-    H-->>D: CommandResult{ok}
-    D-->>CH: result (handler 예외도 실패 결과로 변환)
-    CH->>M: publish gmsl/dev/cmd/ack {"id":"r1","ok":true,...}
-    M->>B: PUBLISH
-    B->>Op: ack
+    B->>CH: {"id":"r1","command":"set_fps",<br/>"params":{"fps":25}}
+    CH->>CH: 파싱 (실패하면<br/>오류 ack)
+    CH->>D: dispatch
+    D->>RC: NumericSetter →<br/>setFrameRate(25)
+    RC->>RC: 범위 검사<br/>20~30
+    RC->>P: 새 fps
+    Note over P: 트리거: 다음 펄스부터<br/>모든 채널 동시 적용<br/>인코더: 다음 세그먼트부터
+    RC-->>D: 성공 또는 사유
+    D-->>CH: CommandResult
+    CH->>B: ack {"id":"r1","ok":true}
 ```
+
+수신은 `mqtt::Client`의 I/O 스레드에서 일어나고, 핸들러의 예외도 `CommandDispatcher`가 실패 결과로 바꿔 ack로 보냅니다.
 
 ### 6.3 시작·종료 순서
 
@@ -523,9 +632,9 @@ sequenceDiagram
     A->>N: MQTT 명령 거절 시작 (연결은 유지)
     A->>T: stop() → 대기 중인 카메라 해제
     A->>C: stop() / join
-    A->>S: stop() → 큐 close → 남은 프레임 처리 → flush (부분 세트까지)
-    A->>R: stop() → 큐 drain → 마지막 세그먼트 close (.part → rename)
-    A->>N: 센서 stop, 최종 상태("idle")를 MQTT와 HTTP로 보고, MQTT 연결 종료, run_summary.json
+    A->>S: stop() → 남은 프레임 처리<br/>→ flush (부분 세트까지)
+    A->>R: stop() → 큐와 저장 스레드를 비우고<br/>마지막 세그먼트 close (.part → rename)
+    A->>N: 센서 stop → 최종 상태("idle")를 MQTT로 발행,<br/>MQTT 연결 종료 → HTTP 최종 보고<br/>→ run_summary.json
 ```
 
 종료 순서를 이렇게 정했기 때문에 **큐에 남은 프레임을 하나도 버리지 않습니다**. `BoundedQueue::close()`는 소비자를 깨우지만, 소비자는 남은 항목을 다 꺼낸 다음에야 `nullopt`를 받습니다.
@@ -536,7 +645,7 @@ sequenceDiagram
 sequenceDiagram
     participant RP as StatusReporter
     participant AG as StatusAggregator
-    participant H as HttpLibClient
+    participant H as IHttpClient<br/>(CurlHttpClient)
     participant SV as status-server
 
     Note over RP: 시작 1초 뒤 첫 보고 (서버가 장치를 바로 알게)
@@ -575,7 +684,7 @@ sequenceDiagram
 | 결정 | 이유 |
 |---|---|
 | 채널당 인코더 스레드 1개 | H.264 스트림은 본질적으로 순차 처리이고 채널끼리는 독립입니다. 병렬성은 채널 수와 x264 슬라이스 스레드로 얻습니다. |
-| `ultrafast` + `zerolatency`, ABR + VBV(1 s) | 2MP×4 실시간. 세그먼트 크기를 예측할 수 있습니다. 실측 평균 인코딩 8.9 ms/프레임(33 ms 예산). |
+| `ultrafast` + `zerolatency`, ABR + VBV(1 s) | 2MP×4 실시간. 세그먼트 크기를 예측할 수 있습니다. 실측 평균 인코딩 약 7.6 ms/프레임(33 ms 예산, `samples/fsync_run/run_summary.json`의 `avgEncodeMs`). |
 | **CFR 입력 (`b_vfr_input = 0`)** | VFR로 두면 x264가 다음 프레임 pts를 보고 현재 프레임 길이를 정하려고 **1프레임 지연**이 생겼습니다. `zerolatency`의 의도와 맞지 않아 CFR로 바꾸고 pts만 캡처 시각으로 넘깁니다. 자세한 경위는 DEVLOG §3에 있습니다. |
 | **세그먼트마다 인코더 재생성** | 모든 세그먼트가 SPS/PPS + IDR로 시작해서 단독으로 디코딩됩니다. 비트레이트·fps 변경도 같은 경계에서 자연스럽게 적용됩니다. 재생성 비용은 세그먼트당 수 ms입니다. |
 | `b_repeat_headers = 1` | 세그먼트 중간 IDR(1초 간격)에도 SPS/PPS가 들어가 아무 IDR에서나 재생을 시작할 수 있습니다. |
@@ -604,11 +713,11 @@ sequenceDiagram
 
     U->>SV: POST /control {"command":"stop"}
     SV->>B: CONNECT, SUBSCRIBE video/control/ack
-    SV->>B: PUBLISH video/control (QoS 1) {"id":"api-…","command":"stop","deviceId":"…"}
+    SV->>B: PUBLISH video/control (QoS 1)<br/>{"id","command":"stop","deviceId"}
     B->>C: PUBLISH (QoS 1)
-    C->>C: CommandDispatcher → RecordingController.stopRecording()
-    C->>B: PUBLISH video/control/ack {"id":"api-…","ok":true}
-    B->>SV: ack (id가 일치할 때까지 대기, 최대 5 s)
+    C->>C: stopRecording()
+    C->>B: PUBLISH video/control/ack<br/>{"id","ok":true}
+    B->>SV: ack (id가 일치할 때까지<br/>대기, 최대 5초)
     SV->>B: DISCONNECT
     SV-->>U: 200 {"deviceId","command","ack"}
 ```
@@ -642,7 +751,7 @@ sequenceDiagram
 | **O** 개방-폐쇄 | 새 명령 = `ICommandHandler` 하나를 등록하면 끝(switch 수정 없음). 새 동기화 소비자 = `ISyncedSetListener` 구현 후 `addListener`. 새 센서 = `ISensorSource` 구현 후 `addSensor`. |
 | **L** 리스코프 치환 | 테스트에서 `FakeEncoder`, `FakeWriter`, `FakeHttp`, `ManualClock`을 실제 구현 자리에 그대로 넣습니다. 인터페이스 계약(예: `flush()` 후 `isOpen() == false`)을 실제 구현 테스트로 함께 확인합니다. |
 | **I** 인터페이스 분리 | 명령 핸들러는 `Application` 전체가 아니라 `IRecordingControl`(녹화 제어 8개 메서드)에만 의존합니다. `IStatusProvider`는 메서드 하나. `IFrameSink`는 `onFrame` 하나. |
-| **D** 의존성 역전 | 상위 정책(동기화·녹화·보고)이 `IClock`, `IVideoEncoder`, `ISegmentWriter`, `IHttpClient` 같은 추상에 의존합니다. 구체 타입을 고르는 곳은 조립 루트(`Application::build`) 하나입니다. 실제 V4L2 카메라나 하드웨어 인코더(NVENC)로 바꿀 때 이 함수만 수정합니다. |
+| **D** 의존성 역전 | 상위 정책(동기화·녹화·보고)이 `IClock`, `IVideoEncoder`, `ISegmentWriter`, `IHttpClient` 같은 추상에 의존합니다. 구현체를 고르는 곳은 조립 루트(`Application::build`)입니다. 실제 V4L2 카메라나 하드웨어 인코더(NVENC)로 바꿀 때 이 함수만 수정합니다. |
 
 SOLID를 목표로 삼지는 않았습니다. 인터페이스는 **테스트 대역이 필요하거나 실제 하드웨어와 교체될 지점에만** 두었습니다. 예를 들어 `SegmentScheduler`, `FrameSynchronizer`, `Histogram`은 대체 구현이 필요 없는 값 객체·알고리즘이라 인터페이스 없이 구체 클래스로 둡니다.
 
@@ -817,7 +926,7 @@ flowchart LR
 - **HLS는 영상 속도로 읽음**: HLS는 몇 초짜리 조각이 한꺼번에 도착합니다. 도착 시각을 그대로 쓰면 프레임이 약 1 ms 간격으로 찍히고, 동기화가 매칭 윈도(10 ms)마다 채널당 한 장만 남겨 나머지를 버립니다. 그래서 `.m3u8` 입력에는 ffmpeg의 `-re`를 붙여 영상의 원래 속도로 읽습니다. ffmpeg는 최신 조각보다 몇 조각 앞에서 시작하므로 그만큼이 버퍼가 되고, 지연도 그만큼 생깁니다(DEVLOG §18).
 - **웹캠에는 모드를 요청**: 형식(`video.webcamFormat`), 크기, fps를 `VideoCapture::set()`으로 요청합니다. 요청일 뿐이라 카메라에 없는 값이면 가장 가까운 모드로 열리고, 거절된 항목은 로그에 남깁니다. 실제 속도도 카메라가 정합니다. 기본값은 `mjpeg`입니다. 처음에는 "없는 모드를 요청하면 열기에 실패한다"는 이유로 아무것도 넘기지 않았습니다. 그런데 실제 C920은 기본값이 raw YUYV 1920×1080이었고, USB/IP로는 1.5초에 1장꼴로만 들어와 채널이 한 번도 살아나지 못했습니다(DEVLOG §17).
 - **다시 연 뒤 기다리는 시간은 늘어남**: `reconnect()`가 성공했다고 복구된 것은 아닙니다. 첫 프레임이 `stallTimeout`보다 늦게 오는 입력(USB/IP 웹캠의 여는 시간 약 0.9초, RTSP의 키프레임 대기)을 매번 `stallTimeout` 뒤에 다시 열면 영원히 재시작합니다. 그래서 성공한 재연결 뒤에도 `max(stallTimeout, backoff)`만큼 기다리고 backoff를 두 배로 늘립니다. 프레임이 오면 backoff가 초기화됩니다. 상한이 여는 시간보다 짧으면 이것만으로는 부족하므로, 웹캠·네트워크 입력은 기본값도 다릅니다(`stallTimeoutMs` 3000, `reconnectMaxMs` 10000).
-- **시험**: 파일은 `samples/input/`의 샘플로, 네트워크 입력은 테스트가 띄운 로컬 ffmpeg UDP 송신, HTTP로 내주는 HLS 조각, 테스트용 RTSP 서버(`FakeRtspServer`)로 시험합니다. RTSP 서버는 ffmpeg가 보낸 H.264 RTP를 RTSP 연결에 실어 보내고, 연결을 끊어 재연결도 확인합니다. 웹캠은 OpenCV로 디코딩한 영상의 색과 크기를 자동 테스트로 확인하고, 로지텍 C920을 WSL 2에 USB/IP로 붙여 실제로 녹화했습니다(DEVLOG §17, §20).
+- **시험**: 파일은 `samples/input/`의 샘플로, 네트워크 입력은 테스트가 띄운 로컬 ffmpeg UDP 송신, HTTP로 내주는 HLS 조각, 테스트용 RTSP 서버(`FakeRtspServer`)로 시험합니다. RTSP 서버는 ffmpeg가 보낸 H.264 RTP를 RTSP 연결에 실어 보내고, 연결을 끊어 재연결도 확인합니다. 웹캠은 OpenCV로 디코딩한 영상의 색과 크기를 자동 테스트로 확인하고, 로지텍 C920을 WSL 2에 USB/IP로 붙여 실제로 녹화했습니다(DEVLOG §17, §20). 같은 카메라를 USB에 직접 연결한 시험은 Windows에서 읽어 네트워크 입력으로 넘겼습니다(DEVLOG §22).
 
 ### 16.2 `std::promise` / `std::future`
 

@@ -26,6 +26,11 @@
       "detail": "0 mismatches"
     },
     {
+      "name": "video segments recorded",
+      "passed": true,
+      "detail": "12 segment files, 3602 frames"
+    },
+    {
       "name": "frame files agree with sync log",
       "passed": true,
       "detail": "3602 frames cross-checked, 0 mismatches, 0 segment files removed by retention"
@@ -43,7 +48,7 @@
     {
       "name": "per-channel frame rate in 20..30 fps",
       "passed": true,
-      "detail": "ch0=30.0, ch1=29.99, ch2=30.0, ch3=30.0"
+      "detail": "ch0=30.0, ch1=30.0, ch2=30.0, ch3=30.0"
     }
   ],
   "channels": {
@@ -54,7 +59,7 @@
     },
     "1": {
       "median_ms": 33.345,
-      "fps": 29.99,
+      "fps": 30.0,
       "stdev_ms": 0.201
     },
     "2": {

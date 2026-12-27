@@ -14,11 +14,14 @@
     "port": 9100
   },
   "mqtt": {
+    "controlTopic": "video/control",
     "enabled": false,
     "host": "localhost",
     "keepAliveSec": 30,
     "password": "",
     "port": 1883,
+    "statusIntervalSec": 5.0,
+    "statusTopic": "video/status",
     "tls": {
       "caFile": "",
       "certFile": "",
@@ -28,11 +31,16 @@
     },
     "username": ""
   },
-  "outputDir": "/home/bae/demo",
+  "outputDir": "out",
   "sensors": {
+    "accelerationCsv": "",
     "accelerometerHz": 100.0,
     "enabled": true,
+    "humidityCsv": "",
     "humidityHz": 1.0,
+    "loop": true,
+    "source": "simulated",
+    "temperatureCsv": "",
     "temperatureHz": 1.0
   },
   "simulation": {
@@ -45,11 +53,12 @@
     "seed": 42
   },
   "status": {
+    "allowShortInterval": false,
     "authToken": "",
-    "baseUrl": "http://127.0.0.1:18080",
+    "baseUrl": "http://localhost:8080",
     "caFile": "",
-    "enabled": true,
-    "intervalSec": 5.0,
+    "enabled": false,
+    "intervalSec": 20.0,
     "timeoutMs": 2000
   },
   "storage": {
@@ -57,6 +66,7 @@
     "minFreeMB": 0
   },
   "sync": {
+    "dropOutOfSpec": false,
     "matchWindowMs": 10.0,
     "maxSkewMs": 2.0,
     "maxWaitMs": 100.0
@@ -69,9 +79,12 @@
     "container": "h264",
     "encoderQueue": 30,
     "encoderThreads": 0,
+    "ffmpegPath": "ffmpeg",
     "fps": 30.0,
     "height": 1080,
+    "inputs": [],
     "keyintSeconds": 1.0,
+    "loop": true,
     "maxFps": 30.0,
     "minFps": 20.0,
     "preset": "ultrafast",
@@ -81,6 +94,7 @@
     "tune": "zerolatency",
     "v4l2Devices": [],
     "v4l2PixelFormat": "uyvy",
+    "webcamFormat": "mjpeg",
     "width": 1920
   }
 }

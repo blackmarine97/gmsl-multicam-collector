@@ -306,11 +306,11 @@ python3 scripts/smoke_test.py --bin build/src/gmsl_collector
 
 All 244 C++ tests pass in Release (with and without TLS), **AddressSanitizer + UBSan** and **ThreadSanitizer** builds, with zero sanitizer reports. The GCC 11 TSan false positive on `condition_variable::wait_for` and its workaround are described in [DEVLOG §6](docs/DEVLOG.md#6-threadsanitizer가-경고-450개를-냈다-도구-버그-확인과-우회).
 
-**Coverage**: the C++ tests execute **90.7 %** of the 4,346 lines in `src/` (measured without libcurl, so its client is not included; `main.cpp` runs only in the smoke test and is not counted).
+**Coverage**: the C++ tests execute **90.6 %** of the 4,354 lines in `src/` (measured without libcurl, so its client is not included; `main.cpp` runs only in the smoke test and is not counted).
 
 | app | capture | codec | control | core | net | sensor | storage | sync |
 |---|---|---|---|---|---|---|---|---|
-| 89.0 % | 83.6 % | 89.2 % | 92.7 % | 93.2 % | 91.4 % | 95.9 % | 95.6 % | 96.4 % |
+| 89.0 % | 83.6 % | 89.2 % | 92.7 % | 93.2 % | 90.9 % | 95.9 % | 95.6 % | 96.4 % |
 
 The largest gaps are `V4l2Device.cpp` (12.5 %) and the camera part of `OpenCvVideoDevice.cpp` (63.1 % overall), which need a real camera. CI fails below 85 %. The script needs only GCC's `gcov`:
 

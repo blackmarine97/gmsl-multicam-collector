@@ -674,7 +674,7 @@ SOLID를 목표로 삼지는 않았습니다. 인터페이스는 **테스트 대
 | 시스템 | 2MP×4×30fps 30초 | `run_demo.sh` + `verify_sync.py` + `inspect_h264.py` |
 | 스모크 | 수집기·서버를 실제 프로세스로 띄워 39개 항목 검사 | `scripts/smoke_test.py` |
 | 실제 상대방 | Mosquitto(평문·TLS), HTTPS 서버, ffmpeg 디코딩 | `scripts/test_real_broker.sh`, CI |
-| 커버리지 | `src/`의 줄 90.7 % (gcov) | `scripts/coverage.py`. CI에서 85 % 아래면 실패 |
+| 커버리지 | `src/`의 줄 90.6 % (gcov) | `scripts/coverage.py`. CI에서 85 % 아래면 실패 |
 | 메모리·동시성 결함 | 전체 스위트 | ASan+UBSan, TSan 빌드 (`run_tests.sh --sanitize`) |
 
 ## 13. 실제 하드웨어로 옮길 때

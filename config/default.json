@@ -73,11 +73,11 @@
   },
 
   // Detects channels that stopped delivering and reconnects them.
+  // stallTimeoutMs and reconnectMaxMs are left out because their defaults depend on
+  // video.backend: 500 and 1000 for simulated and file, 3000 and 10000 for real inputs.
   "health": {
     "enabled": true,
-    "stallTimeoutMs": 500,
-    "reconnectMinMs": 200,
-    "reconnectMaxMs": 1000
+    "reconnectMinMs": 200
   },
 
   // 0 = no limit. Oldest segments are deleted on all channels at once.

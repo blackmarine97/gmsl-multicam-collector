@@ -18,6 +18,14 @@
     {
       "id": 2, "title": "Channel up", "type": "state-timeline",
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [{
+            "type": "value",
+            "options": { "0": { "text": "down", "color": "red" }, "1": { "text": "up", "color": "green" } }
+          }]
+        }
+      },
       "targets": [{ "refId": "A", "expr": "gmsl_channel_up", "legendFormat": "ch{{channel}}" }]
     },
     {

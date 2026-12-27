@@ -194,10 +194,10 @@ AppConfig AppConfig::fromJson(const nlohmann::json& j) {
     read(p, "port", c.metrics.port);
 
     const auto& h = section(j, "health");
-    if (c.video.backend == "webcam" || c.video.backend == "network") {
-        // Opening a live input takes seconds (ffmpeg probes the stream and waits for a
-        // keyframe). With the GMSL defaults it would be reopened before its first frame,
-        // every time, and never record anything.
+    if (c.video.backend == "webcam" || c.video.backend == "network" || c.video.backend == "v4l2") {
+        // The first frame of a real input can take a second or more (a UVC camera starting
+        // its stream, ffmpeg waiting for a keyframe). With the simulation's defaults it would
+        // be reopened before that frame, every time, and never record anything.
         c.health.stallTimeoutMs = HealthConfig::kLiveStallTimeoutMs;
         c.health.reconnectMaxMs = HealthConfig::kLiveReconnectMaxMs;
     }

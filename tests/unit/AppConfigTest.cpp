@@ -174,10 +174,10 @@ TEST(AppConfig, FfmpegInputsAndCsvSensorsAreChecked) {
     EXPECT_THROW(parse(R"({"video":{"input":["a"]}})"), std::invalid_argument) << "misspelled key";
 }
 
-/// Regression: with the GMSL stall timeout an RTSP input was reopened before its
-/// first frame, for ever, so the default configuration recorded nothing.
+/// Regression: with the simulation's stall timeout an RTSP input and a real V4L2 camera were
+/// reopened before their first frame, for ever, so the default configuration recorded nothing.
 TEST(AppConfig, LiveInputsGetLongerHealthDefaults) {
-    for (const char* backend : {"webcam", "network"}) {
+    for (const char* backend : {"v4l2", "webcam", "network"}) {
         const auto c = AppConfig::fromJson({{"video", {{"backend", backend}}}});
         EXPECT_EQ(c.health.stallTimeoutMs, 3000.0) << backend;
         EXPECT_EQ(c.health.reconnectMaxMs, 10000.0) << backend;

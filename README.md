@@ -377,10 +377,10 @@ docker/      Mosquitto, Prometheus and Grafana configuration
 - **Linux only**: uses POSIX sockets. On Windows, run it in WSL2 or Docker.
 - **MP4 and crashes**: the MP4 index is written when a segment closes, so a crash leaves the current segment unplayable. Raw `.h264` (the default) stays decodable up to the cut.
 - **MQTT publishes at QoS 0, subscribes at QoS 1**: command acks are matched by request ID, so if an ack is lost the controller re-sends the request. Rationale in DESIGN.md §9.3.
-- **Docker**: the main stack was run by hand on Docker Desktop with WSL 2 (status reports, MQTT commands, link failure and recovery; a recording of 41 segments on each of 4 channels passed verification with a maximum skew of 982 us). The Prometheus and Grafana containers start, but the dashboard itself has not been checked. CI builds the same stack, sends it commands and verifies its recording on every push.
+- **Docker**: the main stack was run by hand on Docker Desktop with WSL 2 (status reports, MQTT commands, link failure and recovery; a recording of 41 segments on each of 4 channels passed verification with a maximum skew of 982 us). The Grafana dashboard was checked in a browser: all six panels show data, and an injected link failure appears in the channel, frame rate and loss panels. CI builds the same stack, sends it commands and verifies its recording on every push.
 - **Webcam tested only through WSL**: a Logitech C920 was recorded through OpenCV at 1280×720 for 20 s, attached to WSL 2 with usbipd-win: 553 frames, no reconnect, and `inspect_h264.py` passed. `verify_sync.py` passed every check but the frame rate (31.3 fps between frames, 28.7 fps on average; see above). The same camera plugged straight into the PC was read by a small Windows program and passed to the collector as an HTTP stream: 575 frames in 20 s, none lost in the collector, and both tools passed. The `webcam` backend itself has still not run on a Linux machine with the camera on its own USB port. See DEVLOG §17, §20 and §22. A real RTSP camera has not been tried: RTSP is tested with a small in-process RTSP server (`tests/support/FakeRtspServer`) that a real ffmpeg connects to (H.264 over RTP/TCP), including a dropped connection. HLS was tested with a local 30 fps stream only (601 frames in 20 s).
 - **One slow channel slows all**: if one channel cannot encode or store fast enough for more than about a second, the sync thread waits for it, so frames are dropped on every channel. This keeps the same sets in every channel's recording; see [DESIGN.md §7](docs/DESIGN.md#7-producerconsumer와-흐름-제어).
-- **No real GMSL camera tested**: the V4L2 backend was written without hardware. Everything above the ioctl layer is tested with a fake device, and a missing device is tested for real; expect driver-specific adjustments.
+- **No real GMSL camera tested**: the V4L2 backend has run on a real driver, but only with one USB webcam (Logitech C920, raw YUYV 640×480, attached to WSL 2 with usbipd-win). It opened, recorded and came back by itself after the camera was detached and attached again. It ran at only 4.4 fps, so `verify_sync.py` failed its frame rate check; ffmpeg reads the same mode at the same speed. GMSL drivers, the `uyvy` and `nv12` formats and several devices at once have not been tried; expect driver-specific adjustments. See DEVLOG §25.
 
 ## 8. Additional features
 
@@ -390,7 +390,7 @@ Not required by the assignment. Each one is added behind an existing interface; 
 `0`: normal end. `1`: could not start (e.g. encoder settings, output folder). `2`: invalid configuration or command line. `3`: some video could not be encoded or saved. `4`: a pipeline thread failed; the collector stopped early and saved what it had recorded.
 
 ### Channel recovery
-`ChannelSupervisor` reports a channel as down after `health.stallTimeoutMs` without frames and calls `reconnect()` with exponential backoff until frames actually resume. Other channels keep recording; the sets just miss that channel. State changes go to `gmsl/<deviceId>/event`, and each channel's state, attempts and downtime appear in status reports.
+`ChannelSupervisor` reports a channel as down after `health.stallTimeoutMs` without frames (default 500 ms for simulated and file inputs, 3000 ms for V4L2, webcam and network inputs) and calls `reconnect()` with exponential backoff until frames actually resume. Other channels keep recording; the sets just miss that channel. State changes go to `gmsl/<deviceId>/event`, and each channel's state, attempts and downtime appear in status reports.
 
 ```bash
 scripts/send_command.sh inject_link_failure '{"channel":1,"seconds":2}'
@@ -447,7 +447,7 @@ The status server takes `--auth-token`, `--tls-cert` and `--tls-key` (or `STATUS
              "v4l2PixelFormat": "uyvy" } }
 ```
 
-Frame sync comes from the deserializer's FSYNC, which its driver must configure. A device missing at startup is retried, so the collector can start before a camera is attached. **Not yet tested on real hardware.**
+Frame sync comes from the deserializer's FSYNC, which its driver must configure. A device missing at startup is retried, so the collector can start before a camera is attached. Tested with one USB webcam, not with a GMSL camera (see [§7](#7-known-limitations)).
 
 ### Analysis tools
 ```bash

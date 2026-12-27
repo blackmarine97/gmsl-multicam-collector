@@ -1,11 +1,37 @@
 #include "storage/SegmentRetention.hpp"
 
+#include <cstdio>
 #include <fstream>
+#include <string>
 #include <system_error>
 
 #include "core/Logger.hpp"
 
 namespace gmsl {
+namespace {
+constexpr std::uintmax_t kSmallestUsefulPart = 1024;  // less holds file headers but no picture
+
+bool endsWith(const std::string& s, const std::string& end) {
+    return s.size() >= end.size() && s.compare(s.size() - end.size(), end.size(), end) == 0;
+}
+
+/// <x>.mp4 -> <x>.frames.csv and <x>.mp4.part -> <x>.frames.csv.part
+std::filesystem::path framesCsvOf(std::filesystem::path media) {
+    if (media.extension() != ".part") return media.replace_extension(".frames.csv");
+    return media.replace_extension().replace_extension(".frames.csv").string() + ".part";
+}
+
+/// Unfinished media files below `root` (not their .frames.csv.part).
+std::vector<std::filesystem::path> unfinishedMedia(const std::filesystem::path& root) {
+    std::vector<std::filesystem::path> found;
+    std::error_code ec;
+    for (const auto& item : std::filesystem::recursive_directory_iterator(root, ec)) {
+        const std::string name = item.path().filename().string();
+        if (endsWith(name, ".part") && !endsWith(name, ".frames.csv.part")) found.push_back(item.path());
+    }
+    return found;
+}
+}  // namespace
 
 SegmentRetention::SegmentRetention(std::filesystem::path root, RetentionPolicy policy, FreeSpaceProbe probe)
     : root_(std::move(root)), policy_(policy), probe_(probe ? std::move(probe) : [](const std::filesystem::path& p) {
@@ -21,6 +47,20 @@ void SegmentRetention::addPreviousRun(const std::filesystem::path& runRoot) {
         const bool escapes = relative.is_absolute() || *relative.begin() == "..";
         std::error_code ec;
         if (escapes || !std::filesystem::exists(runRoot / relative, ec)) continue;  // already deleted
+        stats_.retainedBytes += entry.bytes;
+        segments_[{run, entry.index}].push_back(std::move(entry));
+    }
+    // What a crash left unfinished is not in segments.csv, but it takes space as well.
+    for (const auto& path : unfinishedMedia(runRoot)) {
+        SegmentEntry entry;
+        unsigned long long index = 0;
+        if (std::sscanf(path.filename().string().c_str(), "ch%d_seg%llu", &entry.channel, &index) != 2) continue;
+        std::error_code ec;
+        const auto bytes = std::filesystem::file_size(path, ec);
+        if (ec) continue;
+        entry.index = index;
+        entry.bytes = bytes;
+        entry.file = path.lexically_relative(runRoot).generic_string();
         stats_.retainedBytes += entry.bytes;
         segments_[{run, entry.index}].push_back(std::move(entry));
     }
@@ -56,11 +96,11 @@ void SegmentRetention::deleteOldest() {
     std::ofstream deletedLog(logPath, std::ios::app);
     if (isNew) deletedLog << "file,index,bytes\n";
     for (const auto& entry : oldest->second) {
-        std::filesystem::path media = root / entry.file;
+        const std::filesystem::path media = root / entry.file;
         std::error_code ec;
         std::filesystem::remove(media, ec);
         if (ec) LOG_WARN("retention", "cannot delete " << media.string() << ": " << ec.message());
-        std::filesystem::remove(media.replace_extension(".frames.csv"), ec);
+        std::filesystem::remove(framesCsvOf(media), ec);
         deletedLog << entry.file << ',' << entry.index << ',' << entry.bytes << '\n';
         stats_.retainedBytes -= entry.bytes;
         stats_.bytesDeleted += entry.bytes;
@@ -108,13 +148,13 @@ RetentionStats SegmentRetention::stats() const {
     return stats_;
 }
 
-std::size_t SegmentRetention::removeStaleParts(const std::filesystem::path& root) {
+std::size_t SegmentRetention::removeEmptyParts(const std::filesystem::path& root) {
     std::size_t removed = 0;
-    std::error_code ec;
-    for (const auto& item : std::filesystem::recursive_directory_iterator(root, ec)) {
-        if (item.path().extension() != ".part") continue;
-        std::error_code removeEc;
-        if (std::filesystem::remove(item.path(), removeEc)) ++removed;
+    for (const auto& media : unfinishedMedia(root)) {
+        std::error_code ec;
+        if (std::filesystem::file_size(media, ec) >= kSmallestUsefulPart || ec) continue;
+        if (std::filesystem::remove(media, ec)) ++removed;
+        std::filesystem::remove(framesCsvOf(media), ec);
     }
     return removed;
 }

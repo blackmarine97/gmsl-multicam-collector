@@ -58,21 +58,11 @@ def top_level_boxes(data: bytes) -> dict[bytes, tuple[int, int]]:
 
 
 def inspect_mp4(data: bytes, expected: int) -> tuple[list[int], int, str]:
-    """Returns NAL types in mdat, picture count and a problem description (empty = fine)."""
+    """Returns NAL types of all samples, picture count and a problem description (empty = fine)."""
     boxes = top_level_boxes(data)
     if not all(k in boxes for k in (b"ftyp", b"mdat", b"moov")):
         return [], 0, f"missing boxes, found {sorted(boxes)}"
     types, pictures = [], 0
-    pos, end = boxes[b"mdat"]
-    while pos + 5 <= end:
-        length = struct.unpack(">I", data[pos:pos + 4])[0]
-        t = data[pos + 4] & 0x1F
-        types.append(t)
-        if length >= 2:
-            pictures += count_picture(t, data[pos + 5])
-        pos += 4 + length
-    if pos != end:
-        return types, pictures, "NAL lengths do not add up to mdat"
     moov = data[boxes[b"moov"][0]:boxes[b"moov"][1]]
     if b"avcC" not in moov:
         return types, pictures, "no avcC (parameter sets) in moov"
@@ -80,6 +70,26 @@ def inspect_mp4(data: bytes, expected: int) -> tuple[list[int], int, str]:
     samples = struct.unpack(">I", moov[stsz + 12:stsz + 16])[0]
     if samples != expected:
         return types, pictures, f"stsz has {samples} samples"
+    # mdat also holds the fragment headers written while recording, so go by the index.
+    co64 = moov.find(b"co64")
+    if co64 < 0 or struct.unpack(">I", moov[co64 + 8:co64 + 12])[0] != samples:
+        return types, pictures, "co64 does not list every sample"
+    sizes = struct.unpack(f">{samples}I", moov[stsz + 16:stsz + 16 + 4 * samples])
+    offsets = struct.unpack(f">{samples}Q", moov[co64 + 12:co64 + 12 + 8 * samples])
+    mdat_start, mdat_end = boxes[b"mdat"]
+    for i, (pos, size) in enumerate(zip(offsets, sizes)):
+        end = pos + size
+        if pos < mdat_start or end > mdat_end:
+            return types, pictures, f"sample {i} lies outside mdat"
+        while pos + 5 <= end:
+            length = struct.unpack(">I", data[pos:pos + 4])[0]
+            t = data[pos + 4] & 0x1F
+            types.append(t)
+            if length >= 2:
+                pictures += count_picture(t, data[pos + 5])
+            pos += 4 + length
+        if pos != end:
+            return types, pictures, f"NAL lengths do not add up in sample {i}"
     return types, pictures, ""
 
 

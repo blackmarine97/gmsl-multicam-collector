@@ -12,6 +12,8 @@ std::string segmentStem(int channel, std::uint64_t index) {
     std::snprintf(buf, sizeof(buf), "ch%d_seg%06llu", channel, static_cast<unsigned long long>(index));
     return buf;
 }
+constexpr std::int64_t kCheckpointUs = 1'000'000;
+
 std::filesystem::path partPath(const std::filesystem::path& p) { return p.string() + ".part"; }
 }  // namespace
 
@@ -62,6 +64,7 @@ void SegmentFileWriter::open(const SegmentInfo& info) {
 
 void SegmentFileWriter::write(const EncodedPacket& packet, const FrameRecord& record) {
     if (!media_.is_open()) throw std::logic_error("segment write without open");
+    checkpointIfDue(packet);
     writeMedia(media_, packet);
     if (!media_) {
         failed_ = true;
@@ -85,6 +88,20 @@ void SegmentFileWriter::write(const EncodedPacket& packet, const FrameRecord& re
     current_.lastCaptureTsNs = record.captureTsNs;
     current_.lastSetId = record.setId;
     totalBytes_ += packet.data.size();
+}
+
+void SegmentFileWriter::checkpointIfDue(const EncodedPacket& packet) {
+    if (current_.frames == 0) {
+        checkpointPts_ = packet.pts;
+        return;
+    }
+    // Preferably right before a keyframe, so that every part of the file starts with one.
+    const std::int64_t elapsed = packet.pts - checkpointPts_;
+    if (elapsed < (packet.keyframe ? kCheckpointUs / 2 : kCheckpointUs)) return;
+    checkpointMedia(media_);
+    media_.flush();
+    frames_.flush();
+    checkpointPts_ = packet.pts;
 }
 
 void SegmentFileWriter::close() {

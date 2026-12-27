@@ -246,3 +246,34 @@ TEST(SensorRecorder, NoSampleLandsAfterRecordingStops) {
     }
     std::filesystem::remove_all(dir);
 }
+
+/// Regression: rows stayed in a buffer until the file was closed, so a killed process
+/// lost minutes of slow sensors, not the last second.
+TEST(SensorRecorder, RowsAreOnDiskWhileRecordingGoesOn) {
+    const auto dir = std::filesystem::temp_directory_path() / "gmsl_sensor_flush_test";
+    std::filesystem::remove_all(dir);
+    VideoAhead video{{0, 0}};
+    SensorRecorder rec(dir, video.timeline, 16);
+    rec.start();
+    SimulatedAccelerometer imu("imu0", 100.0, 1);
+    for (int i = 0; i < 3; ++i) rec.onSample(imu.read(i * 10 * kNsPerMs));
+    for (int i = 0; i < 500 && rec.samplesWritten() < 3; ++i) std::this_thread::sleep_for(2ms);
+    EXPECT_EQ(countRows(dir / "sensors/imu0_seg000000.csv"), 3);
+    rec.stop();
+    std::filesystem::remove_all(dir);
+}
+
+TEST(SensorRecorder, RowsThatCannotBeWrittenAreCounted) {
+    const auto dir = std::filesystem::temp_directory_path() / "gmsl_sensor_error_test";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir / "sensors/imu0_seg000000.csv");  // a directory in the way
+    VideoAhead video{{0, 0}};
+    SensorRecorder rec(dir, video.timeline, 16);
+    rec.start();
+    SimulatedAccelerometer imu("imu0", 100.0, 1);
+    for (int i = 0; i < 3; ++i) rec.onSample(imu.read(i * 10 * kNsPerMs));
+    rec.stop();
+    EXPECT_EQ(rec.samplesWritten(), 0u);
+    EXPECT_EQ(rec.writeErrors(), 3u);
+    std::filesystem::remove_all(dir);
+}

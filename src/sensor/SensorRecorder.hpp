@@ -3,7 +3,6 @@
 #include <atomic>
 #include <chrono>
 #include <filesystem>
-#include <fstream>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -11,6 +10,7 @@
 #include <thread>
 
 #include "core/BoundedQueue.hpp"
+#include "core/CsvFile.hpp"
 #include "sensor/ISensorSource.hpp"
 #include "storage/SegmentTimeline.hpp"
 
@@ -41,11 +41,13 @@ public:
     void setRecording(bool enabled);
 
     std::uint64_t samplesWritten() const { return written_.load(); }
+    /// Samples lost because their file could not be written.
+    std::uint64_t writeErrors() const { return writeErrors_.load(); }
     std::uint64_t samplesDropped() const { return queue_.droppedCount(); }
 
 private:
     struct OpenFile {
-        std::ofstream out;
+        CsvFile out;
         std::uint64_t index{0};
     };
     /// A queued sample, or (no descriptor) the close marker of a recording.
@@ -74,6 +76,7 @@ private:
     BoundedQueue<Item> queue_;
     std::thread thread_;
     std::atomic<std::uint64_t> written_{0};
+    std::atomic<std::uint64_t> writeErrors_{0};
 
     // Worker-thread only.
     std::map<std::string, OpenFile> files_;

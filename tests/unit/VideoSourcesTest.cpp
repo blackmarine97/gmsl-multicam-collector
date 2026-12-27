@@ -203,6 +203,18 @@ TEST(FileVideoSource, StopAnswersAConcurrentReconnect) {
     EXPECT_FALSE(f.source->reconnect()) << "a stopped source cannot reconnect";
 }
 
+TEST(FileVideoSource, CancelEndsTheWaitForAStalledDecoder) {
+    FileFixture f;
+    f.device->waitsFully = true;  // no frame ever: opening waits 5 s
+    const auto started = std::chrono::steady_clock::now();
+    auto opening = std::async(std::launch::async, [&] { f.source->start(f.sink); });
+    while (f.device->opens == 0) std::this_thread::sleep_for(1ms);
+    f.source->cancelReconnect();
+    opening.get();
+    EXPECT_LT(std::chrono::steady_clock::now() - started, 2s);
+    EXPECT_FALSE(f.source->reconnect()) << "no new attempt while stopping";
+}
+
 TEST(FileVideoSource, FfmpegArgumentsLoopOnlyWhenAsked) {
     FileVideoSourceConfig c;
     c.path = "a.mp4";

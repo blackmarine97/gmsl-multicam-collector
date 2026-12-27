@@ -1,6 +1,8 @@
 #include "sync/SyncCsvLogger.hpp"
 
 #include <cstdio>
+#include <sstream>
+#include <string>
 #include <utility>
 
 #include "core/Logger.hpp"
@@ -12,46 +14,37 @@ SyncCsvLogger::SyncCsvLogger(std::filesystem::path root, int channelCount, Segme
     std::filesystem::create_directories(directory_);
 }
 
-SyncCsvLogger::~SyncCsvLogger() { flush(); }
-
 void SyncCsvLogger::openSegment(std::uint64_t index) {
     segment_ = index;
-    out_.close();
-    out_.clear();  // a write that failed (full disk) must not silence the next file
     char name[64];
     std::snprintf(name, sizeof(name), "sync_log_seg%06llu.csv", static_cast<unsigned long long>(index));
-    out_.open(directory_ / name, std::ios::out | std::ios::trunc);
-    if (!out_) {
-        // Not an exception: that would end the sync thread, and the recording with it.
-        LOG_ERROR("sync", "cannot open " << (directory_ / name).string());
-        return;
-    }
-    out_ << "set_id,reference_ts_ns,complete,skew_us,within_spec";
-    for (int ch = 0; ch < channelCount_; ++ch) out_ << ",ch" << ch << "_ts_ns";
-    out_ << '\n';
+    std::string header = "set_id,reference_ts_ns,complete,skew_us,within_spec";
+    for (int ch = 0; ch < channelCount_; ++ch) header += ",ch" + std::to_string(ch) + "_ts_ns";
+    out_.open(directory_ / name, header + '\n');
 }
 
 void SyncCsvLogger::onSyncedSet(const SyncedFrameSet& set) {
     const auto segment = segmentOf_();
     std::lock_guard lock(mutex_);
     if (!segment) {
-        if (out_.is_open()) out_.close();  // recording stopped: its last file is complete
+        out_.close();  // recording stopped: its last file is complete
         return;
     }
     if (segment != segment_) openSegment(*segment);
-    out_ << set.setId << ',' << set.referenceTsNs << ',' << (set.complete ? 1 : 0) << ','
-         << static_cast<double>(set.skewNs) / 1000.0 << ',' << (set.withinSpec ? 1 : 0);
+    std::ostringstream row;
+    row << set.setId << ',' << set.referenceTsNs << ',' << (set.complete ? 1 : 0) << ','
+        << static_cast<double>(set.skewNs) / 1000.0 << ',' << (set.withinSpec ? 1 : 0);
     for (int ch = 0; ch < channelCount_; ++ch) {
-        out_ << ',';
+        row << ',';
         const auto idx = static_cast<std::size_t>(ch);
-        if (idx < set.frames.size() && set.frames[idx]) out_ << set.frames[idx]->captureTsNs;
+        if (idx < set.frames.size() && set.frames[idx]) row << set.frames[idx]->captureTsNs;
     }
-    out_ << '\n';
-}
-
-void SyncCsvLogger::flush() {
-    std::lock_guard lock(mutex_);
-    if (out_.is_open()) out_.flush();
+    row << '\n';
+    if (out_.append(row.str())) return;
+    // Not an exception: that would end the sync thread, and the recording with it.
+    const auto count = writeErrors_.fetch_add(1) + 1;
+    if (count <= 3 || count % 1000 == 0)
+        LOG_ERROR("sync", "cannot write the sync log of segment " << *segment << " (error #" << count << ", disk full?)");
 }
 
 }  // namespace gmsl

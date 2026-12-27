@@ -61,8 +61,18 @@ void Application::build() {
         probe->flush();
     }
     runDir_ = std::make_unique<RunDirectory>(config_.outputDir);
-    if (const auto empty = SegmentRetention::removeEmptyParts(config_.outputDir); empty > 0)
-        LOG_WARN("app", "removed " << empty << " empty segment file(s) of a previous run");
+    std::size_t empty = 0;
+    for (const auto& run : runDir_->previous()) empty += SegmentRetention::removeEmptyParts(run);
+    if (empty > 0) LOG_WARN("app", "removed " << empty << " empty segment file(s) of a previous run");
+    constexpr std::uint64_t kMB = 1024 * 1024;
+    const RetentionPolicy limits{config_.storage.maxTotalMB * kMB, config_.storage.minFreeMB * kMB};
+    const bool limited = limits.maxTotalBytes > 0 || limits.minFreeBytes > 0;
+    if (limited) {
+        // Before the first file of this run: a full disk would not take it.
+        SegmentRetention startup(config_.outputDir, limits);
+        for (const auto& run : runDir_->previous()) startup.addPreviousRun(run);
+        startup.enforce();
+    }
     runDir_->create();
     const std::filesystem::path out = runDir_->path();
     const auto channels = static_cast<std::size_t>(v.channels);
@@ -143,14 +153,16 @@ void Application::build() {
     // Enough for the last few segments of every channel; segments.csv has them all.
     recentSegments_ = std::make_unique<RecentSegments>(channels * 8);
     manifest_->onAppend([this](const SegmentEntry& e) { recentSegments_->add(e); });
-    if (config_.storage.maxTotalMB > 0 || config_.storage.minFreeMB > 0) {
-        constexpr std::uint64_t kMB = 1024 * 1024;
-        retention_ = std::make_unique<SegmentRetention>(
-            out, RetentionPolicy{config_.storage.maxTotalMB * kMB, config_.storage.minFreeMB * kMB});
+    if (limited) {
+        retention_ = std::make_unique<SegmentRetention>(out, limits);
         // Earlier runs count towards the limits too, and are the first to go.
         retention_->onDeleted([this](const SegmentEntry& e) { recentSegments_->remove(e.file); });
         for (const auto& run : runDir_->previous()) retention_->addPreviousRun(run);
         manifest_->onAppend([this](const SegmentEntry& e) { retention_->onSegmentClosed(e); });
+        manifest_->onIncomplete([this](const SegmentEntry& e) { retention_->onSegmentClosed(e); });
+        // Also in between: on a full disk no segment closes, and nothing would make room.
+        retentionTask_ = std::make_unique<PeriodicTask>("retention", std::chrono::seconds(1),
+                                                        [this] { retention_->enforce(); });
     }
     std::vector<ChannelRecorder*> recorderPtrs;
     auto makeWriter = [&]() -> std::unique_ptr<ISegmentWriter> {
@@ -312,6 +324,7 @@ void Application::start() {
                                 << " @" << config_.video.fps << "fps, sync=" << toString(config_.video.syncMode)
                                 << ", output=" << runDir_->path().string());
 
+    if (retentionTask_) retentionTask_->start();
     // Consumers first so no frame is produced into a stopped stage.
     for (auto& r : recorders_) r->start();
     syncStage_->start();
@@ -342,9 +355,9 @@ void Application::stop() {
     syncStage_->stop();
     timeline_->close();  // no more video: queued sensor samples need not wait for it
     for (auto& r : recorders_) r->stop();
+    if (retentionTask_) retentionTask_->stop();
     if (sensorSampler_) sensorSampler_->stop();
     if (sensorRecorder_) sensorRecorder_->stop();
-    syncLogger_->flush();
     controller_->stopRecording();  // final status shows "idle"
     if (mqttClient_) {
         // The broker keeps the last status for new subscribers: it must not say "recording" for ever.
@@ -425,6 +438,11 @@ int Application::run(const std::atomic<bool>& stopRequested) {
     for (const auto& r : recorders_) errors += r->stats().errors;
     if (errors > 0) {
         LOG_ERROR("app", errors << " encode/write error(s) during the run; some video is missing");
+        return kExitRecordingErrors;
+    }
+    const std::uint64_t rows = syncLogger_->writeErrors() + (sensorRecorder_ ? sensorRecorder_->writeErrors() : 0);
+    if (rows > 0) {
+        LOG_ERROR("app", rows << " sensor or sync log row(s) could not be written");
         return kExitRecordingErrors;
     }
     return 0;

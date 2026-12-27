@@ -8,14 +8,18 @@ RecordingDispatcher::RecordingDispatcher(std::vector<ChannelRecorder*> recorders
                                          SegmentTimeline* timeline)
     : recorders_(std::move(recorders)), scheduler_(scheduler), timeline_(timeline) {}
 
+void RecordingDispatcher::closeSegment(std::uint64_t setId) {
+    if (!recordingActive_) return;
+    for (auto* r : recorders_) r->submit(EncodeJob{EncodeJob::Kind::CloseSegment, {}, 0, 0, false});
+    scheduler_.reset();
+    recordingActive_ = false;
+    LOG_INFO("recording", "stopped at set " << setId);
+}
+
 void RecordingDispatcher::onSyncedSet(const SyncedFrameSet& set) {
+    if (closeRequested_.exchange(false)) closeSegment(set.setId);  // may be on again already
     if (!recordingRequested_.load()) {
-        if (recordingActive_) {
-            for (auto* r : recorders_) r->submit(EncodeJob{EncodeJob::Kind::CloseSegment, {}, 0, 0, false});
-            scheduler_.reset();
-            recordingActive_ = false;
-            LOG_INFO("recording", "stopped at set " << set.setId);
-        }
+        closeSegment(set.setId);
         segment_.reset();
         if (timeline_) timeline_->advance(set.referenceTsNs);
         return;

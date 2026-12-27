@@ -23,6 +23,13 @@ MetricsServer::MetricsServer(IStatusProvider& provider, const std::string& bindA
         const int one = 1;
         setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
     });
+    // A few connections at a time, one request each. Without a limit, clients could use up the
+    // process's file descriptors, and the recorder needs those to open its next segment.
+    impl_->server.new_task_queue = [] { return new httplib::ThreadPool(2, 4, 16); };
+    impl_->server.set_keep_alive_parking(false);  // would hold silent connections outside these limits
+    impl_->server.set_keep_alive_max_count(1);
+    impl_->server.set_read_timeout(2);
+    impl_->server.set_write_timeout(2);
     impl_->server.Get("/metrics", [&provider](const httplib::Request&, httplib::Response& res) {
         try {
             res.set_content(renderPrometheus(provider.collectStatus()), "text/plain; version=0.0.4");

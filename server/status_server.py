@@ -61,6 +61,8 @@ FORGET_DEVICE_AFTER_SEC = 3600
 # 20-30 s between the reports a collector sends over one connection.
 REQUEST_TIMEOUT_SEC = 60
 MAX_CONNECTIONS = 100
+MAX_CONTROLS = 20  # waiting for an ack at the same time; each holds a connection for seconds
+SLOW_REPLY_SEC = 1  # when all connections are taken, one whose client reads this slowly makes room
 SPEC_PATH = Path(__file__).with_name("openapi.yaml")
 
 
@@ -212,9 +214,15 @@ class StatusStore:
             if self._data_dir:
                 path = self._data_dir / f"{device_id}.jsonl"
                 line = b'{"receivedAt": "%s", "status": %s}\n' % (received.encode(), report)
-                with open(path, "ab") as f:
-                    f.write(line)
-                    full = f.tell() >= MAX_FILE_BYTES
+                size = path.stat().st_size if path.exists() else 0
+                try:
+                    with open(path, "ab") as f:
+                        f.write(line)
+                        full = f.tell() >= MAX_FILE_BYTES
+                except OSError:
+                    if path.exists() and path.stat().st_size > size:
+                        os.truncate(path, size)  # half a line would spoil the next one as well
+                    raise
                 if full:
                     # The report just written starts the new file, so a restart finds it.
                     os.replace(path, path.with_name(path.name + ".1"))
@@ -242,6 +250,8 @@ class StatusStore:
 
 def make_handler(store: StatusStore, quiet: bool, auth_token: str | None, mqtt: MqttSettings | None,
                  allow_origins: frozenset[str] = frozenset()):
+    controls = threading.BoundedSemaphore(MAX_CONTROLS)
+
     class Handler(BaseHTTPRequestHandler):
         server_version = "gmsl-status/1.0"
         protocol_version = "HTTP/1.1"  # keep-alive, matches the C++ client
@@ -260,6 +270,7 @@ def make_handler(store: StatusStore, quiet: bool, auth_token: str | None, mqtt: 
             self.wfile.write(body)
 
         def _send_headers(self, code: int, content_type: str, length: int) -> None:
+            self.server.start_writing(self.connection)
             self.send_response(code)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(length))
@@ -407,6 +418,9 @@ def make_handler(store: StatusStore, quiet: bool, auth_token: str | None, mqtt: 
                 received = store.add(device_id, body)
             except TooManyDevices as e:
                 return self._error(503, str(e))
+            except OSError as e:  # disk full, no permission
+                print(f"cannot store the report of {device_id}: {e}", flush=True)
+                return self._error(500, f"cannot store the report: {e.strerror}")
             return self._send(HTTPStatus.CREATED, {"accepted": True, "receivedAt": received})
 
         def _post_control(self, path_device: str | None):
@@ -423,12 +437,16 @@ def make_handler(store: StatusStore, quiet: bool, auth_token: str | None, mqtt: 
             if device is None:
                 return None
             command = body["command"]
+            if not controls.acquire(blocking=False):
+                return self._error(503, f"already waiting for the answers to {MAX_CONTROLS} commands")
             try:
                 ack = mqtt_control.send_command(mqtt, device, command, body.get("params"))
             except AckTimeout as e:
                 return self._error(504, f"{e} (is it connected to the broker?)")
             except MqttError as e:
                 return self._error(502, f"MQTT broker: {e}")
+            finally:
+                controls.release()
             result = {"deviceId": device, "command": command, "ack": ack}
             if ack.get("ok") is True:
                 return self._send(200, result)
@@ -448,16 +466,23 @@ class StatusHTTPServer(ThreadingHTTPServer):
         self._lock = threading.Lock()
         self._deadlines: dict[socket.socket, float] = {}
         self._waiting: set[socket.socket] = set()  # those whose request has not arrived yet
+        self._writing: dict[socket.socket, float] = {}  # being answered, since when
         super().__init__(*args)
 
     def expect_request(self, connection: socket.socket) -> None:
         with self._lock:
             self._deadlines[connection] = time.monotonic() + REQUEST_TIMEOUT_SEC
             self._waiting.add(connection)
+            self._writing.pop(connection, None)
 
     def start_reply(self, connection: socket.socket, seconds: float) -> None:
         with self._lock:
             self._deadlines[connection] = time.monotonic() + seconds
+            self._waiting.discard(connection)
+
+    def start_writing(self, connection: socket.socket) -> None:
+        with self._lock:
+            self._writing[connection] = time.monotonic()
             self._waiting.discard(connection)
 
     def _drop(self, connection: socket.socket) -> None:
@@ -474,19 +499,27 @@ class StatusHTTPServer(ThreadingHTTPServer):
             for connection in [c for c, deadline in self._deadlines.items() if deadline < now]:
                 self._drop(connection)
 
-    def _slot_from_longest_waiting(self) -> bool:
+    def _slot_from_slowest(self) -> bool:
+        """Takes the place of the client that has been silent for longest, else of the one
+        that has been reading its answer for longest."""
         with self._lock:
-            if not self._waiting:
+            if self._waiting:
+                connection = min(self._waiting, key=self._deadlines.__getitem__)
+                self._waiting.discard(connection)
+            elif self._writing:
+                connection = min(self._writing, key=self._writing.__getitem__)
+                if time.monotonic() - self._writing[connection] < SLOW_REPLY_SEC:
+                    return False
+                del self._writing[connection]
+            else:
                 return False
-            connection = min(self._waiting, key=self._deadlines.__getitem__)
-            self._waiting.discard(connection)
             self._drop(connection)
         return self._slots.acquire(timeout=1)
 
     def process_request(self, request, client_address) -> None:
         # Full: whoever has been silent for longest makes room. Turning the new one away
         # instead would let a few idle connections keep everyone else out.
-        if not self._slots.acquire(blocking=False) and not self._slot_from_longest_waiting():
+        if not self._slots.acquire(blocking=False) and not self._slot_from_slowest():
             self.shutdown_request(request)
             return
         self.expect_request(request)
@@ -506,6 +539,7 @@ class StatusHTTPServer(ThreadingHTTPServer):
         with self._lock:
             self._deadlines.pop(connection, None)
             self._waiting.discard(connection)
+            self._writing.pop(connection, None)
         self._slots.release()
 
     def handle_error(self, request, client_address) -> None:

@@ -14,7 +14,7 @@ SYNC_MODE="${SYNC_MODE:-fsync}"
 PORT="${PORT:-8080}"
 
 [[ -x "$BIN" ]] || { echo "collector not built: run scripts/run_tests.sh or cmake --build build"; exit 2; }
-rm -rf "$OUT"
+mkdir -p "$OUT"  # every run gets its own run_* folder in it; nothing already there is deleted
 
 python3 "$ROOT/server/status_server.py" --port "$PORT" --data-dir "$OUT/status-server" --quiet &
 SERVER_PID=$!

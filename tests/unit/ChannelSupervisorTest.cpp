@@ -27,6 +27,7 @@ struct FakeCamera final : IVideoSource {
         if (throwOnReconnect) throw std::runtime_error("device gone");
         return reconnectResult;
     }
+    void cancelReconnect() override { cancelled.set_value(); }
     bool finished() const override { return isFinished; }
     CameraStats stats() const override {
         CameraStats s;
@@ -44,6 +45,7 @@ struct FakeCamera final : IVideoSource {
     std::vector<TimestampNs> attemptTimes;
     std::shared_future<void> gate;  // when set, reconnect() blocks until it is ready
     std::promise<void> inReconnect;
+    std::promise<void> cancelled;
 };
 
 struct Fixture {
@@ -242,5 +244,18 @@ TEST(ChannelSupervisor, SnapshotDoesNotWaitForASlowReconnect) {
     ticker.join();
     ASSERT_TRUE(answered) << "snapshot() blocked behind reconnect()";
     EXPECT_EQ(snap.get().at(0).state, ChannelState::Down);
+    EXPECT_EQ(f.health().reconnectAttempts, 1u);
+}
+
+/// Regression: stopping waited for a reconnect() in progress, up to 5 s per channel.
+TEST(ChannelSupervisor, StopCancelsAReconnectInProgress) {
+    Fixture f;
+    f.camera.gate = f.camera.cancelled.get_future().share();
+    auto inReconnect = f.camera.inReconnect.get_future();
+    f.becomeHealthy();
+    f.clock.advance(ms(600));
+    f.supervisor->start();
+    ASSERT_EQ(inReconnect.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    f.supervisor->stop();  // would hang without the cancel
     EXPECT_EQ(f.health().reconnectAttempts, 1u);
 }

@@ -1,12 +1,13 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
-#include <fstream>
 #include <functional>
 #include <mutex>
 #include <optional>
 
+#include "core/CsvFile.hpp"
 #include "sync/SyncStage.hpp"
 
 namespace gmsl {
@@ -25,10 +26,10 @@ public:
     /// `segmentOf` is asked on the sync thread, so whatever decides the segment must be
     /// registered with the sync stage before this logger.
     SyncCsvLogger(std::filesystem::path root, int channelCount, SegmentOf segmentOf);
-    ~SyncCsvLogger() override;
 
     void onSyncedSet(const SyncedFrameSet& set) override;
-    void flush();
+    /// Rows lost because the file could not be written.
+    std::uint64_t writeErrors() const { return writeErrors_.load(); }
 
 private:
     void openSegment(std::uint64_t index);
@@ -37,7 +38,8 @@ private:
     const int channelCount_;
     const SegmentOf segmentOf_;
     std::mutex mutex_;
-    std::ofstream out_;
+    CsvFile out_;
+    std::atomic<std::uint64_t> writeErrors_{0};
     std::optional<std::uint64_t> segment_;
 };
 

@@ -72,7 +72,16 @@ TEST(SyncCsvLogger, AFileThatCannotBeOpenedDoesNotStopTheNextOne) {
     fs::create_directories(f.root / "sync/sync_log_seg000000.csv");  // a directory in the way
     EXPECT_NO_THROW(f.set(0, 0));
     f.set(1, 1);
+    EXPECT_EQ(f.logger->writeErrors(), 1u);
     f.logger.reset();
     EXPECT_TRUE(fs::is_regular_file(f.root / "sync/sync_log_seg000001.csv"));
     EXPECT_GT(fs::file_size(f.root / "sync/sync_log_seg000001.csv"), 60u);
+}
+
+/// Regression: rows stayed in a buffer, and a killed process lost them.
+TEST(SyncCsvLogger, RowsAreOnDiskWhileRecordingGoesOn) {
+    Fixture f;
+    f.set(0, 0);
+    f.set(1, 0);
+    EXPECT_EQ(test::syncLogLines(f.root).size(), 2u);
 }

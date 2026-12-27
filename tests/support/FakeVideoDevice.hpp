@@ -28,6 +28,7 @@ public:
         std::atomic<int> released{0};
         std::atomic<bool> openFails{false};
         std::atomic<bool> nextFails{false};
+        std::atomic<bool> waitsFully{false};  // next() without a frame takes the whole timeout
         std::deque<DeviceBuffer> frames;
         std::vector<std::uint8_t> pixels = std::vector<std::uint8_t>(4 * 2 * 2, 128);
 
@@ -52,7 +53,7 @@ public:
         if (s_->openFails) throw std::runtime_error("no such device");
         open_ = true;
     }
-    WaitResult next(DeviceBuffer& out, int) override {
+    WaitResult next(DeviceBuffer& out, int timeoutMs) override {
         if (s_->nextFails.exchange(false)) return WaitResult::Error;
         {
             std::lock_guard lock(s_->m);
@@ -63,7 +64,7 @@ public:
                 return WaitResult::Frame;
             }
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        std::this_thread::sleep_for(std::chrono::milliseconds(s_->waitsFully ? timeoutMs : 2));
         return WaitResult::Timeout;
     }
     void release(int) override { ++s_->released; }

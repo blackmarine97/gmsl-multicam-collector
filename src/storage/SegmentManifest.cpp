@@ -31,9 +31,13 @@ void SegmentManifest::append(const SegmentEntry& e) {
         pending_ += row.str();
         writePending();
     }
+    run(onAppend_, e);
+}
+
+void SegmentManifest::run(const Handlers& handlers, const SegmentEntry& e) {
     // Each handler on its own: retention failing must not keep later handlers from
     // seeing the segment, nor turn a segment that was saved into a write error.
-    for (const auto& handler : onAppend_) {
+    for (const auto& handler : handlers) {
         try {
             handler(e);
         } catch (const std::exception& ex) {

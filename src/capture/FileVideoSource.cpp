@@ -41,6 +41,7 @@ void FileVideoSource::start(IFrameSink& sink) {
     if (running_.exchange(true)) return;
     exited_ = false;
     ended_.store(false);
+    cancelled_.store(false);
     sink_ = &sink;
     // Open here, not on the capture thread: start() returns with the first frame
     // decoded, so every channel is ready before the trigger sends its first pulse.
@@ -65,7 +66,7 @@ bool FileVideoSource::reconnect() {
     std::shared_future<bool> answer;
     {
         std::lock_guard lock(reconnectMutex_);
-        if (!running_.load() || exited_ || ended_.load()) return false;
+        if (!running_.load() || cancelled_.load() || exited_ || ended_.load()) return false;
         if (!reconnectRequest_) {
             reconnectRequest_.emplace();
             reconnectAnswer_ = reconnectRequest_->get_future().share();
@@ -87,7 +88,14 @@ void FileVideoSource::openDevice() {
     // Wait for the first frame so a file that cannot be decoded fails here
     // (and reconnect() answers false) instead of timing out on every pulse.
     DeviceBuffer first;
-    switch (device_->next(first, kFirstFrameTimeoutMs)) {
+    auto result = IVideoDevice::WaitResult::Timeout;
+    // In short waits, so that stopping does not take the whole time per channel.
+    for (int waited = 0; waited < kFirstFrameTimeoutMs && result == IVideoDevice::WaitResult::Timeout;
+         waited += kReadTimeoutMs) {
+        if (cancelled_.load() || !running_.load()) break;
+        result = device_->next(first, kReadTimeoutMs);
+    }
+    switch (result) {
         case IVideoDevice::WaitResult::Frame:
             primed_ = first;
             return;

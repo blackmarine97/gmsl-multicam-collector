@@ -120,6 +120,7 @@ private:
     std::unique_ptr<StatusAggregator> aggregator_;
     std::unique_ptr<IHttpClient> httpClient_;
     std::unique_ptr<StatusReporter> reporter_;
+    std::unique_ptr<PeriodicTask> retentionTask_;
     std::unique_ptr<PeriodicTask> mqttStatus_;  // status on the shared MQTT status topic
     std::unique_ptr<MetricsServer> metrics_;
 };

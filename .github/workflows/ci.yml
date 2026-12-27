@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 env:
   APT_BUILD: build-essential cmake pkg-config nasm libx264-dev nlohmann-json3-dev libgtest-dev libcurl4-openssl-dev libopencv-videoio-dev libopencv-imgproc-dev
 

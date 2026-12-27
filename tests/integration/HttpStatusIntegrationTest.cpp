@@ -1,9 +1,12 @@
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 #include <httplib.h>
 
@@ -110,6 +113,34 @@ TEST(HttpStatusIntegration, CurlClientReportsTransportErrors) {
 
     CurlHttpClient ftp("ftp://127.0.0.1:9", 500ms);
     EXPECT_EQ(ftp.postJson("/x", "{}").status, 0) << "only http and https are allowed";
+}
+
+TEST(HttpStatusIntegration, AnEndlessReplyIsNotKept) {
+    httplib::Server server;
+    std::atomic<std::size_t> size{0};
+    server.Post("/status", [&](const httplib::Request&, httplib::Response& res) {
+        res.set_content(std::string(size.load(), 'x'), "text/plain");
+    });
+    const int port = server.bind_to_any_port("127.0.0.1");
+    std::thread thread([&] { server.listen_after_bind(); });
+    server.wait_until_ready();
+    const std::string url = "http://127.0.0.1:" + std::to_string(port);
+    std::vector<std::unique_ptr<IHttpClient>> clients;
+    clients.push_back(std::make_unique<HttpLibClient>(url, 2s));
+    if (CurlHttpClient::available()) clients.push_back(std::make_unique<CurlHttpClient>(url, 2s));
+    for (auto& client : clients) {
+        size = kMaxHttpResponseBytes;
+        EXPECT_EQ(client->postJson("/status", "{}").body.size(), kMaxHttpResponseBytes);
+        size = 2 * kMaxHttpResponseBytes;
+        const auto r = client->postJson("/status", "{}");
+        EXPECT_FALSE(r.ok());
+        EXPECT_FALSE(r.error.empty());
+        size = 2;
+        EXPECT_TRUE(client->postJson("/status", "{}").ok()) << "the next report gets through";
+    }
+    clients.clear();
+    server.stop();
+    thread.join();
 }
 
 TEST(HttpStatusIntegration, ApplicationReportsStatusMatchingSchema) {

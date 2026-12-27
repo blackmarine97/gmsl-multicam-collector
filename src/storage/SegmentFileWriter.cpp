@@ -142,9 +142,14 @@ void SegmentFileWriter::discard() noexcept {
         LOG_ERROR("storage", "discarded empty segment " << current_.file);
     } else {
         // Frames up to the failure may still be readable (raw H.264 is): keep them
-        // as .part for manual recovery, outside the manifest and retention.
+        // as .part for manual recovery, outside the manifest but known to retention.
         LOG_ERROR("storage", "segment " << current_.file << " incomplete after " << current_.frames
                                         << " frames; left as " << partPath(mediaPath_).filename().string());
+        if (!manifest_) return;
+        SegmentEntry left = current_;
+        left.file += ".part";
+        if (const auto size = std::filesystem::file_size(partPath(mediaPath_), ec); !ec) left.bytes = size;
+        manifest_->reportIncomplete(left);
     }
 }
 

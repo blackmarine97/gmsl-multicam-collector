@@ -23,7 +23,12 @@ public:
 
     void onSyncedSet(const SyncedFrameSet& set) override;
 
-    void setRecording(bool enabled) { recordingRequested_.store(enabled); }
+    /// Turning recording off always ends the current segment, even when it is on again
+    /// before the next set arrives.
+    void setRecording(bool enabled) {
+        // In this order: the sync thread reads closeRequested_ first.
+        if (recordingRequested_.exchange(enabled) && !enabled) closeRequested_.store(true);
+    }
     bool isRecording() const { return recordingRequested_.load(); }
     /// All channels emit an IDR on the same set.
     void requestKeyframe() { keyframeRequested_.store(true); }
@@ -38,10 +43,13 @@ public:
     std::optional<std::uint64_t> segment() const { return segment_; }
 
 private:
+    void closeSegment(std::uint64_t setId);
+
     std::vector<ChannelRecorder*> recorders_;
     SegmentScheduler& scheduler_;
     SegmentTimeline* timeline_;
     std::atomic<bool> recordingRequested_{true};
+    std::atomic<bool> closeRequested_{false};
     std::atomic<bool> keyframeRequested_{false};
     std::optional<TimestampNs> maxSkewNs_;
     std::optional<std::uint64_t> segment_;  // sync-thread only

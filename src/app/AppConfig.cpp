@@ -15,6 +15,7 @@
 #include "core/Logger.hpp"
 #include "net/CurlHttpClient.hpp"
 #include "net/TlsStream.hpp"
+#include "core/UrlRedaction.hpp"
 
 namespace gmsl {
 
@@ -223,6 +224,9 @@ AppConfig AppConfig::loadFile(const std::filesystem::path& path) {
 }
 
 nlohmann::json AppConfig::toJson() const {
+    // Written to files and shown on the terminal, so nothing secret may be left in it.
+    std::vector<std::string> inputs;
+    for (const auto& input : video.inputs) inputs.push_back(redactUrls(input));
     return {
         {"deviceId", deviceId}, {"outputDir", outputDir}, {"durationSec", durationSec}, {"logLevel", logLevel},
         {"video",
@@ -232,7 +236,7 @@ nlohmann::json AppConfig::toJson() const {
           {"tune", video.tune}, {"profile", video.profile}, {"keyintSeconds", video.keyintSeconds},
           {"encoderThreads", video.encoderThreads}, {"captureQueue", video.captureQueue},
           {"encoderQueue", video.encoderQueue}, {"container", video.container}, {"backend", video.backend},
-          {"v4l2Devices", video.v4l2Devices}, {"v4l2PixelFormat", video.v4l2PixelFormat}, {"inputs", video.inputs},
+          {"v4l2Devices", video.v4l2Devices}, {"v4l2PixelFormat", video.v4l2PixelFormat}, {"inputs", inputs},
           {"loop", video.loop}, {"ffmpegPath", video.ffmpegPath},
           {"webcamFormat", video.webcamFormat}}},
         {"metrics", {{"enabled", metrics.enabled}, {"bindAddress", metrics.bindAddress}, {"port", metrics.port}}},
@@ -250,7 +254,7 @@ nlohmann::json AppConfig::toJson() const {
           {"temperatureCsv", sensors.temperatureCsv}, {"humidityCsv", sensors.humidityCsv},
           {"accelerationCsv", sensors.accelerationCsv}, {"loop", sensors.loop}}},
         {"status",
-         {{"enabled", status.enabled}, {"baseUrl", status.baseUrl}, {"intervalSec", status.intervalSec},
+         {{"enabled", status.enabled}, {"baseUrl", redactUrls(status.baseUrl)}, {"intervalSec", status.intervalSec},
           {"allowShortInterval", status.allowShortInterval}, {"timeoutMs", status.timeoutMs}, {"authToken", status.authToken.empty() ? "" : "***"}, {"caFile", status.caFile}}},
         {"mqtt",
          {{"enabled", mqtt.enabled}, {"host", mqtt.host}, {"port", mqtt.port}, {"keepAliveSec", mqtt.keepAliveSec},

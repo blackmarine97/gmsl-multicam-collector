@@ -11,7 +11,7 @@ function(gmsl_module name)
 endfunction()
 
 gmsl_module(gmsl_core
-    SOURCES core/Clock.cpp core/FrameBufferPool.cpp core/Histogram.cpp core/Logger.cpp core/PeriodicTask.cpp core/TimeFormat.cpp
+    SOURCES core/Clock.cpp core/FrameBufferPool.cpp core/Histogram.cpp core/Logger.cpp core/PeriodicTask.cpp core/TimeFormat.cpp core/UrlRedaction.cpp
             ${GMSL_TSAN_SHIM}
     DEPS Threads::Threads)
 

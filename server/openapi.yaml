@@ -84,6 +84,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "403":
+          description: Sent by a web page the server was not told to allow (`--allow-origin`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "503":
           description: The device is new and the server already keeps as many devices as it can
           content:
@@ -115,6 +121,7 @@ paths:
         "200": { $ref: "#/components/responses/ControlAccepted" }
         "400": { $ref: "#/components/responses/ControlError" }
         "401": { $ref: "#/components/responses/ControlError" }
+        "403": { $ref: "#/components/responses/ControlError" }
         "404": { $ref: "#/components/responses/ControlError" }
         "422": { $ref: "#/components/responses/ControlRejected" }
         "502": { $ref: "#/components/responses/ControlError" }
@@ -140,6 +147,7 @@ paths:
         "200": { $ref: "#/components/responses/ControlAccepted" }
         "400": { $ref: "#/components/responses/ControlError" }
         "401": { $ref: "#/components/responses/ControlError" }
+        "403": { $ref: "#/components/responses/ControlError" }
         "409": { $ref: "#/components/responses/ControlError" }
         "422": { $ref: "#/components/responses/ControlRejected" }
         "502": { $ref: "#/components/responses/ControlError" }
@@ -201,6 +209,12 @@ paths:
                 $ref: "#/components/schemas/Error"
         "401":
           description: The server requires a bearer token and it is missing or wrong
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: Sent by a web page the server was not told to allow (`--allow-origin`)
           content:
             application/json:
               schema:

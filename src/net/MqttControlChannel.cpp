@@ -37,6 +37,14 @@ void MqttControlChannel::handle(const mqtt::PublishMessage& message) {
     const bool shared = !shared_.control.empty() && message.topic == shared_.control;
     if (!shared && message.topic != commandTopic(deviceId_)) return;
 
+    // The broker keeps a message published as retained and hands it out at every connect: an
+    // old "stop" would end each recording right after its start. Someone subscribed at the
+    // time of publishing gets it without the flag, so sent live, the command still works.
+    if (message.retain) {
+        LOG_WARN("control", "ignoring a command the broker had stored (retained) on " << message.topic);
+        return;
+    }
+
     const auto parsed = parseControlCommand(shared ? normalizeSharedCommand(message.payload) : message.payload);
     // Every collector on the broker hears the shared topic; the one addressed answers.
     const auto* addressed = std::get_if<ControlCommand>(&parsed);

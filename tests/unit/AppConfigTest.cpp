@@ -81,6 +81,18 @@ TEST(AppConfig, JsonRoundTripPreservesValuesButMasksPassword) {
     EXPECT_DOUBLE_EQ(AppConfig::fromJson(j).video.segmentSeconds, 7.0);
 }
 
+/// Regression: config_used.json and run_summary.json held the camera's password.
+TEST(AppConfig, JsonHidesPasswordsInCameraAddresses) {
+    AppConfig c;
+    c.video.inputs = {"rtsp://admin:S3cret@10.0.0.2/s1", "samples/ch1.mp4"};
+    c.status.baseUrl = "http://user:S3cret@host:8080";
+    const auto j = c.toJson();
+    EXPECT_EQ(j.dump().find("S3cret"), std::string::npos);
+    EXPECT_EQ(j["video"]["inputs"][0], "rtsp://***@10.0.0.2/s1");
+    EXPECT_EQ(j["video"]["inputs"][1], "samples/ch1.mp4");
+    EXPECT_EQ(c.video.inputs[0], "rtsp://admin:S3cret@10.0.0.2/s1") << "the camera still gets the real one";
+}
+
 TEST(CommandLine, FlagsOverrideAndErrorsAreReported) {
     auto r = parseCommandLine({"--channels", "3", "--resolution", "1280x720", "--fps", "25", "--no-mqtt", "--duration", "5"});
     ASSERT_TRUE(r.config);

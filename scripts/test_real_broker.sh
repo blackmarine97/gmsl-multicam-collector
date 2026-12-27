@@ -84,6 +84,16 @@ check "recording really stopped" "$(request "${A[@]}" -- '{"command":"ping"}')" 
 check "JSON start on video/control" "$(shared '{"command":"start"}')" '"ok":true'
 check "unknown word is rejected" "$(shared launch)" '"ok":false'
 
+echo "== a stored (retained) command"
+mosquitto_pub "${A[@]}" -q 1 -r -t video/control -m stop; sleep 0.3
+check "sent live, it works" "$(request "${A[@]}" -- '{"command":"ping"}')" '"recording":false'
+MAIN=$COLLECTOR
+start_collector stored --mqtt-host 127.0.0.1 --mqtt-port "$PORT" --device-id stored-01
+DEVICE_WAS=$DEVICE; DEVICE=stored-01
+check "a later start is not stopped by it" "$(request "${A[@]}" -- '{"command":"ping"}')" '"recording":true'
+DEVICE=$DEVICE_WAS; kill -INT "$COLLECTOR"; wait "$COLLECTOR"; COLLECTOR=$MAIN
+mosquitto_pub "${A[@]}" -r -n -t video/control
+
 echo "== broker restart"
 kill "$BROKER"; wait "$BROKER" 2>/dev/null; sleep 1
 start_broker plain.conf
@@ -156,6 +166,11 @@ else
     tls_config "$WORK/ca.crt" localhost > good.json
     start_collector tout --config good.json
     check "command over TLS" "$(request "${T[@]}" -- '{"id":"t1","command":"ping"}')" '"id":"t1"'
+    python3 "$ROOT/server/status_server.py" --port 18081 --data-dir tlsdata --quiet --mqtt-host localhost \
+        --mqtt-port "$TLS_PORT" --mqtt-tls-ca ca.crt > tls-api.log 2>&1 &
+    PIDS+=("$!")
+    sleep 0.7
+    check "POST /control over TLS" "$(curl -s -d "{\"command\":\"ping\",\"deviceId\":\"$DEVICE\"}" http://127.0.0.1:18081/control)" '"ok": true'
     kill -INT "$COLLECTOR"; wait "$COLLECTOR"
     check "offline over TLS" "$(mosquitto_sub "${T[@]}" -t "gmsl/$DEVICE/online" -C 1 -W 2)" "false"
 

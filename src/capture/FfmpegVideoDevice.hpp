@@ -46,6 +46,10 @@ public:
     std::vector<std::string> commandLine() const;
 
 private:
+    /// Logs what ffmpeg has written to stderr so far, without the passwords in its URLs.
+    void logErrors();
+    void logErrorLine();
+
     const FfmpegDeviceConfig config_;
     const std::size_t frameBytes_;
     std::vector<std::uint8_t> frame_;
@@ -53,6 +57,8 @@ private:
     std::uint32_t sequence_{0};
     pid_t pid_{-1};
     int fd_{-1};
+    int errorFd_{-1};
+    std::string errorLine_;
 };
 
 }  // namespace gmsl

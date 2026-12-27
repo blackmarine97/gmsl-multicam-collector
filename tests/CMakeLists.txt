@@ -12,6 +12,7 @@ add_executable(gmsl_unit_tests
     unit/BoundedQueueTest.cpp
     unit/FrameBufferPoolTest.cpp
     unit/HistogramTest.cpp
+    unit/LoggerTest.cpp
     unit/PeriodicTaskTest.cpp
     unit/StageThreadTest.cpp
     unit/FrameSynchronizerTest.cpp

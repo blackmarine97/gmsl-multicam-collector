@@ -81,6 +81,30 @@ TEST(MqttControlIntegration, CommandRoundTripWithAck) {
     client.stop();
 }
 
+/// Regression: a "stop" stored by the broker was carried out at every connect, so each
+/// recording ended right after its start.
+TEST(MqttControlIntegration, StoredCommandsAreIgnored) {
+    test::FakeMqttBroker broker;
+    mqtt::Client client(clientConfig(broker.port()));
+    CommandDispatcher dispatcher;
+    auto handler = std::make_unique<EchoHandler>();
+    EchoHandler* echo = handler.get();
+    dispatcher.registerHandler("echo", std::move(handler));
+    MqttControlChannel channel(client, dispatcher, "dev1", {"video/control", "video/status"});
+    channel.attach();
+    client.start();
+    ASSERT_TRUE(broker.waitForSubscription("video/control", 3s));
+
+    ASSERT_TRUE(broker.publishToClient("video/control", "echo", /*retained*/ true));
+    ASSERT_TRUE(broker.publishToClient("gmsl/dev1/cmd", R"({"command":"echo"})", /*retained*/ true));
+    ASSERT_TRUE(broker.publishToClient("video/control", R"({"id":"live","command":"echo"})"));
+    const auto ack = broker.waitForPublish("video/control/ack", 2s);
+    ASSERT_TRUE(ack);
+    EXPECT_EQ(nlohmann::json::parse(ack->payload)["id"], "live") << "the stored ones are not even answered";
+    EXPECT_EQ(echo->calls.load(), 1);
+    client.stop();
+}
+
 /// Regression: a clean DISCONNECT discards the Will, which left the retained
 /// online flag at "true" forever after a graceful shutdown.
 TEST(MqttControlIntegration, GracefulStopAnnouncesOffline) {

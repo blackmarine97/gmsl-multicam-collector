@@ -18,9 +18,11 @@ import hmac
 import json
 import os
 import re
+import socket
 import ssl
 import sys
 import threading
+import time
 from collections import deque
 from datetime import datetime, timezone
 from http import HTTPStatus
@@ -43,16 +45,20 @@ ROUTE_CONTROL = re.compile(rf"^/api/v1/devices/(?P<id>{DEVICE_ID})/control$")
 REQUIRED_SECTIONS = {"channel_status": list, "sync_status": dict, "sensor_status": dict}
 # Reports without a deviceId (such as that example) are stored under this name.
 UNNAMED_DEVICE = "unnamed"
-MAX_BODY_BYTES = 1 << 20
+MAX_BODY_BYTES = 256 << 10  # a report is about 7 KB
+MAX_HISTORY_BYTES = 64 << 20  # reports in memory, all devices together
 # After a restart only devices that reported this recently come back. Restoring every device ever
 # seen would make POST /control without a deviceId ambiguous.
 RESTORE_MAX_AGE_SEC = 3600
 RESTORE_MAX_BYTES = 4 << 20  # read from the end of each file
 # A device's file is renamed to .jsonl.1 at this size, replacing the one before, so a device
 # takes at most twice this. The device count is limited as well: each name gets its own file.
+# When all places are taken, a device silent for this long makes room for a new one.
 MAX_FILE_BYTES = 16 << 20
 MAX_DEVICES = 100
-# Longer than the 20-30 s between the reports a collector sends over one connection.
+FORGET_DEVICE_AFTER_SEC = 3600
+# For a whole request to arrive, counted from the end of the one before: longer than the
+# 20-30 s between the reports a collector sends over one connection.
 REQUEST_TIMEOUT_SEC = 60
 MAX_CONNECTIONS = 100
 SPEC_PATH = Path(__file__).with_name("openapi.yaml")
@@ -60,6 +66,11 @@ SPEC_PATH = Path(__file__).with_name("openapi.yaml")
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def encode_json(value: object) -> bytes:
+    """Raises ValueError for NaN and Infinity, which Python reads but JSON does not have."""
+    return json.dumps(value, allow_nan=False).encode()
 
 
 def validate_status(body: object) -> str | None:
@@ -106,10 +117,14 @@ class TooManyDevices(Exception):
 
 
 class StatusStore:
+    """Reports are kept as JSON text: parsed, a report made for it takes ten times its size."""
+
     def __init__(self, data_dir: Path | None, history: int = 1000) -> None:
         self._lock = threading.Lock()
-        self._history: dict[str, deque] = {}
+        self._history: dict[str, deque[bytes]] = {}
+        self._sizes: dict[str, int] = {}  # bytes in each device's history
         self._meta: dict[str, dict] = {}
+        self._last_seen: dict[str, float] = {}  # also of devices that only have a file
         self._max = history
         self._data_dir = data_dir
         if data_dir:
@@ -124,6 +139,7 @@ class StatusStore:
         """Loads the end of a device's file, unless the device has been silent for long."""
         if not DEVICE_ID_RE.fullmatch(path.stem):
             return
+        self._last_seen[path.stem] = path.stat().st_mtime
         with open(path, "rb") as f:
             size = f.seek(0, os.SEEK_END)
             start = max(0, size - RESTORE_MAX_BYTES)
@@ -139,23 +155,55 @@ class StatusStore:
                 entry = json.loads(line)
                 received = datetime.fromisoformat(entry["receivedAt"].replace("Z", "+00:00"))
                 if validate_status(entry["status"]) is None:
-                    entries.append((entry, received.timestamp()))
-            except (ValueError, KeyError, TypeError, AttributeError):
+                    entries.append((entry["receivedAt"], received.timestamp(), entry["status"].get("state"),
+                                    encode_json(entry["status"])))
+            except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
                 continue  # blank, cut off or not ours
-        if not entries or datetime.now(timezone.utc).timestamp() - entries[-1][1] > RESTORE_MAX_AGE_SEC:
+        if not entries or time.time() - entries[-1][1] > RESTORE_MAX_AGE_SEC:
             return
-        last = entries[-1][0]
-        self._history[path.stem] = deque((e["status"] for e, _ in entries), maxlen=self._max)
-        self._meta[path.stem] = {"deviceId": path.stem, "reports": len(entries), "lastSeen": last["receivedAt"]}
-        if "state" in last["status"]:
-            self._meta[path.stem]["state"] = last["status"]["state"]
+        for *_, report in entries:
+            self._remember(path.stem, report)
+        last_received, _, state, _ = entries[-1]
+        self._meta[path.stem] = {"deviceId": path.stem, "reports": len(entries), "lastSeen": last_received}
+        if state is not None:
+            self._meta[path.stem]["state"] = state
+
+    def _remember(self, device_id: str, report: bytes) -> None:
+        self._history.setdefault(device_id, deque()).append(report)
+        self._sizes[device_id] = self._sizes.get(device_id, 0) + len(report)
+        while len(self._history[device_id]) > self._max:
+            self._drop_oldest(device_id)
+        while sum(self._sizes.values()) > MAX_HISTORY_BYTES:
+            # Whoever uses the most pays. The latest report of a device always stays.
+            candidates = [d for d, h in self._history.items() if len(h) > 1]
+            if not candidates:
+                break
+            self._drop_oldest(max(candidates, key=self._sizes.__getitem__))
+
+    def _drop_oldest(self, device_id: str) -> None:
+        self._sizes[device_id] -= len(self._history[device_id].popleft())
+
+    def _make_room(self) -> None:
+        """Forgets the devices silent for longest, and their files, until a new one fits."""
+        while len(self._last_seen) >= MAX_DEVICES:
+            oldest = min(self._last_seen, key=self._last_seen.__getitem__)
+            if time.time() - self._last_seen[oldest] < FORGET_DEVICE_AFTER_SEC:
+                raise TooManyDevices(f"already keeping reports of {MAX_DEVICES} devices")
+            if self._data_dir:
+                for name in (f"{oldest}.jsonl", f"{oldest}.jsonl.1"):
+                    (self._data_dir / name).unlink(missing_ok=True)
+            print(f"forgetting device {oldest}: silent for longest, and a new one needs the place", flush=True)
+            for table in (self._last_seen, self._history, self._sizes, self._meta):
+                table.pop(oldest, None)
 
     def add(self, device_id: str, status: dict) -> str:
         received = utc_now()
+        report = encode_json(status)
         with self._lock:
-            if device_id not in self._meta and len(self._meta) >= MAX_DEVICES:
-                raise TooManyDevices(f"already keeping reports of {MAX_DEVICES} devices")
-            self._history.setdefault(device_id, deque(maxlen=self._max)).append(status)
+            if device_id not in self._last_seen:
+                self._make_room()
+            self._last_seen[device_id] = time.time()
+            self._remember(device_id, report)
             meta = self._meta.setdefault(device_id, {"deviceId": device_id, "reports": 0})
             meta["lastSeen"] = received
             if "state" in status:
@@ -163,36 +211,44 @@ class StatusStore:
             meta["reports"] += 1
             if self._data_dir:
                 path = self._data_dir / f"{device_id}.jsonl"
-                with open(path, "a", encoding="utf-8") as f:
-                    f.write(json.dumps({"receivedAt": received, "status": status}) + "\n")
+                line = b'{"receivedAt": "%s", "status": %s}\n' % (received.encode(), report)
+                with open(path, "ab") as f:
+                    f.write(line)
                     full = f.tell() >= MAX_FILE_BYTES
                 if full:
                     # The report just written starts the new file, so a restart finds it.
                     os.replace(path, path.with_name(path.name + ".1"))
-                    with open(path, "w", encoding="utf-8") as f:
-                        f.write(json.dumps({"receivedAt": received, "status": status}) + "\n")
+                    path.write_bytes(line)
         return received
 
-    def latest(self, device_id: str) -> dict | None:
+    def reports(self, device_id: str, limit: int) -> list[bytes] | None:
+        """The newest `limit` reports as JSON text, oldest first; None for an unknown device."""
         with self._lock:
             h = self._history.get(device_id)
-            return h[-1] if h else None
+            return list(h)[-limit:] if h else None
+
+    def latest(self, device_id: str) -> dict | None:
+        reports = self.reports(device_id, 1)
+        return json.loads(reports[-1]) if reports else None
 
     def history(self, device_id: str, limit: int) -> list | None:
-        with self._lock:
-            h = self._history.get(device_id)
-            return list(h)[-limit:] if h is not None else None
+        reports = self.reports(device_id, limit)
+        return [json.loads(r) for r in reports] if reports is not None else None
 
     def devices(self) -> list:
         with self._lock:
-            return sorted(self._meta.values(), key=lambda m: m["deviceId"])
+            return sorted((dict(m) for m in self._meta.values()), key=lambda m: m["deviceId"])
 
 
-def make_handler(store: StatusStore, quiet: bool, auth_token: str | None, mqtt: MqttSettings | None):
+def make_handler(store: StatusStore, quiet: bool, auth_token: str | None, mqtt: MqttSettings | None,
+                 allow_origins: frozenset[str] = frozenset()):
     class Handler(BaseHTTPRequestHandler):
         server_version = "gmsl-status/1.0"
         protocol_version = "HTTP/1.1"  # keep-alive, matches the C++ client
-        timeout = REQUEST_TIMEOUT_SEC  # a silent client must not hold its thread for ever
+
+        def handle_one_request(self):
+            self.server.expect_request(self.connection)
+            super().handle_one_request()
 
         def log_message(self, fmt, *args):  # noqa: N802 (stdlib name)
             if not quiet:
@@ -200,13 +256,27 @@ def make_handler(store: StatusStore, quiet: bool, auth_token: str | None, mqtt: 
 
         def _send(self, code: int, payload, content_type: str = "application/json") -> None:
             body = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+            self._send_headers(code, content_type, len(body))
+            self.wfile.write(body)
+
+        def _send_headers(self, code: int, content_type: str, length: int) -> None:
             self.send_response(code)
             self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Content-Length", str(length))
+            if self.headers and self.headers.get("Origin") in allow_origins:
+                self.send_header("Access-Control-Allow-Origin", self.headers["Origin"])
+                self.send_header("Vary", "Origin")
             if self.close_connection:
                 self.send_header("Connection", "close")
             self.end_headers()
-            self.wfile.write(body)
+
+        def _send_array(self, items: list[bytes]) -> None:
+            """A JSON array of ready-made items, written one by one: together they can be large."""
+            self._send_headers(200, "application/json", sum(map(len, items)) + 2 * max(len(items) - 1, 0) + 2)
+            self.wfile.write(b"[")
+            for n, item in enumerate(items):
+                self.wfile.write((b", " if n else b"") + item)
+            self.wfile.write(b"]")
 
         def _error(self, code: int, message: str) -> None:
             self._send(code, {"error": message})
@@ -233,33 +303,53 @@ def make_handler(store: StatusStore, quiet: bool, auth_token: str | None, mqtt: 
                 self._error(400, f"several devices have reported ({', '.join(known)}); name one with deviceId")
             return None
 
+        def _foreign_page(self) -> bool:
+            """Whether a web page of another site sent this. Browsers let any page POST to
+            localhost, so without this check one could stop a recording. They always name the
+            page in Origin; programs such as the collector and curl send none."""
+            origin = self.headers.get("Origin")
+            return origin is not None and origin not in allow_origins
+
+        def do_OPTIONS(self):  # noqa: N802
+            """The browser asking whether a page may send a JSON request (Swagger UI does)."""
+            self.server.start_reply(self.connection, REQUEST_TIMEOUT_SEC)
+            if self.headers.get("Origin") is None or self._foreign_page():
+                return self._reject_unread_body(403, "requests from this web page are not allowed")
+            self.send_response(204)
+            self.send_header("Access-Control-Allow-Origin", self.headers["Origin"])
+            self.send_header("Access-Control-Allow-Methods", "GET, POST")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+            self.send_header("Vary", "Origin")
+            self.end_headers()
+
         def do_GET(self):  # noqa: N802
+            self.server.start_reply(self.connection, REQUEST_TIMEOUT_SEC)
             url = urlparse(self.path)
             if url.path == "/health":
                 return self._send(200, {"status": "ok"})
             if url.path == "/status":
                 requested = parse_qs(url.query).get("deviceId", [None])[0]
-                if requested is not None and not DEVICE_ID_RE.match(requested):
+                if requested is not None and not DEVICE_ID_RE.fullmatch(requested):
                     return self._error(400, "invalid deviceId")
                 device = self._resolve_device(requested)
                 if device is None:
                     return None
-                latest = store.latest(device)
-                return self._send(200, latest) if latest else self._error(404, "device has not reported")
+                latest = store.reports(device, 1)
+                return self._send(200, latest[0]) if latest else self._error(404, "device has not reported")
             if url.path == "/openapi.yaml":
                 return self._send(200, SPEC_PATH.read_bytes(), "application/yaml")
             if url.path == "/api/v1/devices":
                 return self._send(200, store.devices())
             if m := ROUTE_LATEST.match(url.path):
-                latest = store.latest(m["id"])
-                return self._send(200, latest) if latest else self._error(404, "device has not reported")
+                latest = store.reports(m["id"], 1)
+                return self._send(200, latest[0]) if latest else self._error(404, "device has not reported")
             if m := ROUTE_HISTORY.match(url.path):
                 try:
                     limit = int(parse_qs(url.query).get("limit", ["50"])[0])
                 except ValueError:
                     return self._error(400, "limit must be an integer")
-                history = store.history(m["id"], max(1, min(limit, 1000)))
-                return self._send(200, history) if history is not None else self._error(404, "device has not reported")
+                history = store.reports(m["id"], max(1, min(limit, 1000)))
+                return self._send_array(history) if history is not None else self._error(404, "device has not reported")
             return self._error(404, "not found")
 
         def _read_json_body(self):
@@ -279,13 +369,19 @@ def make_handler(store: StatusStore, quiet: bool, auth_token: str | None, mqtt: 
             if length <= 0 or length > MAX_BODY_BYTES:
                 self._reject_unread_body(400, "missing or oversized body")
                 return None, False
+            data = self.rfile.read(length)
+            self.server.start_reply(self.connection, REQUEST_TIMEOUT_SEC + (mqtt.timeout_sec if mqtt else 0))
             try:
-                return json.loads(self.rfile.read(length)), True
-            except (json.JSONDecodeError, UnicodeDecodeError):
+                body = json.loads(data)
+                encode_json(body)  # it will be passed on, so it has to be valid on the way out too
+                return body, True
+            except (ValueError, RecursionError):  # also NaN, numbers too long, nested too deep
                 self._error(400, "body is not valid JSON")
                 return None, False
 
         def do_POST(self):  # noqa: N802
+            if self._foreign_page():
+                return self._reject_unread_body(403, "requests from this web page are not allowed")
             path = urlparse(self.path).path
             if m := ROUTE_STATUS.match(path):
                 return self._post_status(m["id"])
@@ -342,27 +438,75 @@ def make_handler(store: StatusStore, quiet: bool, auth_token: str | None, mqtt: 
 
 
 class StatusHTTPServer(ThreadingHTTPServer):
-    """One thread per connection, but no more than MAX_CONNECTIONS of them."""
+    """One thread per connection, but no more than MAX_CONNECTIONS of them.
+
+    Each connection has a deadline. A timeout on the socket would not do: it starts again
+    with every byte, so a client sending one now and then would stay for ever."""
 
     def __init__(self, *args) -> None:
         self._slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        self._lock = threading.Lock()
+        self._deadlines: dict[socket.socket, float] = {}
+        self._waiting: set[socket.socket] = set()  # those whose request has not arrived yet
         super().__init__(*args)
 
+    def expect_request(self, connection: socket.socket) -> None:
+        with self._lock:
+            self._deadlines[connection] = time.monotonic() + REQUEST_TIMEOUT_SEC
+            self._waiting.add(connection)
+
+    def start_reply(self, connection: socket.socket, seconds: float) -> None:
+        with self._lock:
+            self._deadlines[connection] = time.monotonic() + seconds
+            self._waiting.discard(connection)
+
+    def _drop(self, connection: socket.socket) -> None:
+        """Ends a connection served by another thread, which then sees it closed."""
+        try:
+            # Not SSLSocket's own shutdown(), which takes the TLS state away from that thread.
+            socket.socket.shutdown(connection, socket.SHUT_RDWR)
+        except OSError:
+            pass  # already closed
+
+    def service_actions(self) -> None:  # called at least every half second
+        now = time.monotonic()
+        with self._lock:
+            for connection in [c for c, deadline in self._deadlines.items() if deadline < now]:
+                self._drop(connection)
+
+    def _slot_from_longest_waiting(self) -> bool:
+        with self._lock:
+            if not self._waiting:
+                return False
+            connection = min(self._waiting, key=self._deadlines.__getitem__)
+            self._waiting.discard(connection)
+            self._drop(connection)
+        return self._slots.acquire(timeout=1)
+
     def process_request(self, request, client_address) -> None:
-        if not self._slots.acquire(blocking=False):
-            self.shutdown_request(request)  # full: the client may try again
+        # Full: whoever has been silent for longest makes room. Turning the new one away
+        # instead would let a few idle connections keep everyone else out.
+        if not self._slots.acquire(blocking=False) and not self._slot_from_longest_waiting():
+            self.shutdown_request(request)
             return
+        self.expect_request(request)
         try:
             super().process_request(request, client_address)
         except BaseException:
-            self._slots.release()
+            self._release(request)
             raise
 
     def process_request_thread(self, request, client_address) -> None:
         try:
             super().process_request_thread(request, client_address)
         finally:
-            self._slots.release()
+            self._release(request)
+
+    def _release(self, connection: socket.socket) -> None:
+        with self._lock:
+            self._deadlines.pop(connection, None)
+            self._waiting.discard(connection)
+        self._slots.release()
 
     def handle_error(self, request, client_address) -> None:
         error = sys.exc_info()[1]
@@ -374,13 +518,13 @@ class StatusHTTPServer(ThreadingHTTPServer):
 
 def make_server(host: str, port: int, data_dir: Path | None, quiet: bool = False, auth_token: str | None = None,
                 tls_cert: str | None = None, tls_key: str | None = None,
-                mqtt: MqttSettings | None = None) -> ThreadingHTTPServer:
-    server = StatusHTTPServer((host, port), make_handler(StatusStore(data_dir), quiet, auth_token, mqtt))
+                mqtt: MqttSettings | None = None, allow_origins: frozenset[str] = frozenset()) -> ThreadingHTTPServer:
+    server = StatusHTTPServer((host, port), make_handler(StatusStore(data_dir), quiet, auth_token, mqtt, allow_origins))
     if tls_cert:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(tls_cert, tls_key)
         # The handshake happens on the first read, in the connection's own thread and within
-        # its timeout. Done while accepting, one silent client would keep everyone else out.
+        # its time limit. Done while accepting, one silent client would keep everyone else out.
         server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
     return server
 
@@ -400,18 +544,23 @@ def main() -> None:
     parser.add_argument("--mqtt-port", type=int, default=int(os.environ.get("STATUS_MQTT_PORT", "1883")))
     parser.add_argument("--mqtt-username", default=os.environ.get("STATUS_MQTT_USERNAME"))
     parser.add_argument("--mqtt-password", default=os.environ.get("STATUS_MQTT_PASSWORD"))
+    parser.add_argument("--mqtt-tls-ca", default=os.environ.get("STATUS_MQTT_TLS_CA"),
+                        help="connect to the broker over TLS and trust the CA certificate in this file")
+    parser.add_argument("--allow-origin", action="append", metavar="ORIGIN",
+                        default=[o for o in os.environ.get("STATUS_ALLOW_ORIGIN", "").split(",") if o],
+                        help="web page that may use this API from a browser, e.g. http://localhost:8081 (repeatable)")
     parser.add_argument("--mqtt-control-topic", default=os.environ.get("STATUS_MQTT_CONTROL_TOPIC", "video/control"),
                         help="topic POST /control publishes to; {deviceId} is replaced by the device")
     parser.add_argument("--control-timeout", type=float, default=float(os.environ.get("STATUS_CONTROL_TIMEOUT", "5")),
                         help="seconds to wait for the device's ack")
     args = parser.parse_args()
     mqtt = (MqttSettings(args.mqtt_host, args.mqtt_port, args.mqtt_username, args.mqtt_password, args.control_timeout,
-                         args.mqtt_control_topic)
+                         args.mqtt_control_topic, args.mqtt_tls_ca)
             if args.mqtt_host else None)
     server = make_server(args.host, args.port, Path(args.data_dir) if args.data_dir else None, args.quiet,
-                         args.auth_token, args.tls_cert, args.tls_key, mqtt)
+                         args.auth_token, args.tls_cert, args.tls_key, mqtt, frozenset(args.allow_origin))
     scheme = "https" if args.tls_cert else "http"
-    control = f"mqtt://{args.mqtt_host}:{args.mqtt_port}" if mqtt else "off"
+    control = f"mqtt{'s' if args.mqtt_tls_ca else ''}://{args.mqtt_host}:{args.mqtt_port}" if mqtt else "off"
     print(f"status server listening on {scheme}://{args.host}:{args.port} (data: {args.data_dir}, "
           f"auth: {'on' if args.auth_token else 'off'}, control: {control})", flush=True)
     try:

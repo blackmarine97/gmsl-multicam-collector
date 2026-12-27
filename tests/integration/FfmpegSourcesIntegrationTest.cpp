@@ -116,6 +116,30 @@ TEST(FfmpegSources, MissingFileEndsInAnErrorNotAHang) {
     EXPECT_EQ(r, IVideoDevice::WaitResult::Error);
 }
 
+/// Regression: ffmpeg wrote the camera's address to the log with the password in it. A
+/// stand-in script also writes far more than a pipe holds, which must not stall the frames.
+TEST(FfmpegSources, ErrorMessagesAreLoggedWithoutPasswords) {
+    const auto script = std::filesystem::temp_directory_path() / "gmsl_chatty_ffmpeg.sh";
+    std::ofstream(script) << "#!/bin/sh\necho \"rtsp://admin:S3cret@cam/1: refused\" >&2\n"
+                             "head -c 300000 /dev/zero | tr '\\0' 'x' | fold -w 100 >&2\nhead -c 864 /dev/zero\n"
+                             "printf 'last words' >&2\n";
+    std::filesystem::permissions(script, std::filesystem::perms::owner_all);
+    FfmpegVideoDevice device({script.string(), {"-i", "rtsp://admin:S3cret@cam/1"}, 32, 18});
+    testing::internal::CaptureStderr();
+    device.open();
+    DeviceBuffer b;
+    const auto first = device.next(b, 5000);
+    const auto second = device.next(b, 5000);
+    device.close();
+    const std::string log = testing::internal::GetCapturedStderr();
+    EXPECT_EQ(first, IVideoDevice::WaitResult::Frame);
+    EXPECT_EQ(second, IVideoDevice::WaitResult::Error);
+    EXPECT_EQ(log.find("S3cret"), std::string::npos);
+    EXPECT_NE(log.find("rtsp://***@cam/1: refused"), std::string::npos) << log.substr(0, 300);
+    EXPECT_NE(log.find("last words"), std::string::npos);
+    std::filesystem::remove(script);
+}
+
 TEST(FfmpegSources, MissingBinaryFailsToOpen) {
     FfmpegVideoDevice device({"/nonexistent/ffmpeg", {"-i", "x"}, 32, 18});
     EXPECT_THROW(device.open(), std::runtime_error);

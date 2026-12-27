@@ -92,10 +92,10 @@ void FakeMqttBroker::serve(net::TcpSocket& client) {
     }
 }
 
-bool FakeMqttBroker::publishToClient(const std::string& topic, const std::string& payload) {
+bool FakeMqttBroker::publishToClient(const std::string& topic, const std::string& payload, bool retained) {
     std::lock_guard lock(mutex_);
     if (!active_) return false;
-    const auto bytes = mqtt::encodePublish(mqtt::PublishMessage{topic, payload, 1, false, nextId_++});
+    const auto bytes = mqtt::encodePublish(mqtt::PublishMessage{topic, payload, 1, retained, nextId_++});
     try {
         active_->sendAll(bytes.data(), bytes.size());
         return true;

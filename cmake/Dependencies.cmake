@@ -49,15 +49,16 @@ else()
 endif()
 
 # --- cpp-httplib (HTTP status reporting client; test server) ----------------
-find_package(httplib 0.14 QUIET)
+# Older versions have known security holes (header injection, CVE-2026-45372).
+find_package(httplib 0.73 QUIET)
 if(NOT httplib_FOUND)
-    message(STATUS "cpp-httplib not found on system -> fetching v0.18.1")
+    message(STATUS "cpp-httplib not found on system -> fetching v0.73.0")
     set(HTTPLIB_USE_OPENSSL_IF_AVAILABLE OFF CACHE BOOL "" FORCE)
     set(HTTPLIB_REQUIRE_OPENSSL ${GMSL_ENABLE_TLS} CACHE BOOL "" FORCE)
     set(HTTPLIB_USE_ZLIB_IF_AVAILABLE    OFF CACHE BOOL "" FORCE)
     set(HTTPLIB_USE_BROTLI_IF_AVAILABLE  OFF CACHE BOOL "" FORCE)
     FetchContent_Declare(httplib
-        URL https://github.com/yhirose/cpp-httplib/archive/refs/tags/v0.18.1.tar.gz)
+        URL https://github.com/yhirose/cpp-httplib/archive/refs/tags/v0.73.0.tar.gz)
     FetchContent_MakeAvailable(httplib)
 endif()
 

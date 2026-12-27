@@ -12,6 +12,8 @@
 #include <stdexcept>
 
 #include "core/Clock.hpp"
+#include "core/Logger.hpp"
+#include "core/UrlRedaction.hpp"
 
 extern char** environ;
 
@@ -41,12 +43,21 @@ void FfmpegVideoDevice::open() {
     close();
     int pipeFds[2];
     if (::pipe2(pipeFds, O_CLOEXEC) != 0) throw std::runtime_error(std::string("pipe: ") + std::strerror(errno));
+    // ffmpeg names its input in its messages, password included, so they go through logErrors().
+    int errorFds[2];
+    if (::pipe2(errorFds, O_CLOEXEC) != 0) {
+        const int error = errno;
+        ::close(pipeFds[0]);
+        ::close(pipeFds[1]);
+        throw std::runtime_error(std::string("pipe: ") + std::strerror(error));
+    }
+    ::fcntl(errorFds[0], F_SETFL, O_NONBLOCK);
 
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);
     posix_spawn_file_actions_adddup2(&actions, pipeFds[1], STDOUT_FILENO);
     posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
-    // ffmpeg's own error messages go to the collector's stderr, next to its log.
+    posix_spawn_file_actions_adddup2(&actions, errorFds[1], STDERR_FILENO);
 #if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 34))
     // Everything else stays with the collector. Segment files are std::ofstreams,
     // which cannot be opened O_CLOEXEC: inherited, a deleted segment would keep its
@@ -71,12 +82,15 @@ void FfmpegVideoDevice::open() {
     posix_spawn_file_actions_destroy(&actions);
     posix_spawnattr_destroy(&attr);
     ::close(pipeFds[1]);
+    ::close(errorFds[1]);
     if (rc != 0) {
         ::close(pipeFds[0]);
+        ::close(errorFds[0]);
         throw std::runtime_error("cannot start " + config_.ffmpegPath + ": " + std::strerror(rc));
     }
     pid_ = pid;
     fd_ = pipeFds[0];
+    errorFd_ = errorFds[0];
     filled_ = 0;
 }
 
@@ -87,19 +101,24 @@ IVideoDevice::WaitResult FfmpegVideoDevice::next(DeviceBuffer& out, int timeoutM
     while (filled_ < frameBytes_) {
         const TimestampNs left = deadline - clock.now();
         if (left <= 0) return WaitResult::Timeout;
-        pollfd p{fd_, POLLIN, 0};
-        const int ready = ::poll(&p, 1, static_cast<int>((left + kNsPerMs - 1) / kNsPerMs));
+        pollfd p[2] = {{fd_, POLLIN, 0}, {errorFd_, POLLIN, 0}};  // a closed one is -1: ignored
+        const int ready = ::poll(p, 2, static_cast<int>((left + kNsPerMs - 1) / kNsPerMs));
         if (ready < 0) {
             if (errno == EINTR) continue;
             return WaitResult::Error;
         }
         if (ready == 0) return WaitResult::Timeout;
+        if (p[1].revents) logErrors();
+        if (!p[0].revents) continue;
         const ssize_t n = ::read(fd_, frame_.data() + filled_, frameBytes_ - filled_);
         if (n < 0) {
             if (errno == EINTR) continue;
             return WaitResult::Error;
         }
-        if (n == 0) return WaitResult::Error;  // ffmpeg ended
+        if (n == 0) {  // ffmpeg ended; it said why
+            logErrors();
+            return WaitResult::Error;
+        }
         filled_ += static_cast<std::size_t>(n);
     }
     filled_ = 0;
@@ -112,7 +131,39 @@ IVideoDevice::WaitResult FfmpegVideoDevice::next(DeviceBuffer& out, int timeoutM
     return WaitResult::Frame;
 }
 
+void FfmpegVideoDevice::logErrors() {
+    char buffer[4096];
+    for (int i = 0; i < 16 && errorFd_ >= 0; ++i) {  // no more than a pipe holds, then back to the frames
+        const ssize_t n = ::read(errorFd_, buffer, sizeof(buffer));
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && errno == EAGAIN) return;
+        if (n <= 0) {
+            logErrorLine();
+            ::close(errorFd_);
+            errorFd_ = -1;
+            return;
+        }
+        for (ssize_t k = 0; k < n; ++k) {
+            if (buffer[k] == '\n') logErrorLine();
+            else if (errorLine_.size() < 4096) errorLine_ += buffer[k];
+        }
+    }
+}
+
+void FfmpegVideoDevice::logErrorLine() {
+    if (!errorLine_.empty()) LOG_WARN("ffmpeg", redactUrls(errorLine_));
+    errorLine_.clear();
+}
+
 void FfmpegVideoDevice::close() {
+    if (errorFd_ >= 0) {
+        logErrors();
+        logErrorLine();
+    }
+    if (errorFd_ >= 0) {
+        ::close(errorFd_);
+        errorFd_ = -1;
+    }
     if (fd_ >= 0) {
         ::close(fd_);
         fd_ = -1;

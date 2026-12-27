@@ -24,8 +24,9 @@ public:
 
     std::uint16_t port() const { return listener_.port(); }
 
-    /// Sends a PUBLISH (QoS 1) to the connected client.
-    bool publishToClient(const std::string& topic, const std::string& payload);
+    /// Sends a PUBLISH (QoS 1) to the connected client. `retained`: as a stored message is
+    /// delivered to a new subscriber.
+    bool publishToClient(const std::string& topic, const std::string& payload, bool retained = false);
     /// Drops the current TCP connection (simulates broker restart / network loss).
     void dropClient();
 

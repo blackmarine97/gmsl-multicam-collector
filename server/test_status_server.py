@@ -1,5 +1,6 @@
 """Contract tests for status_server.py:  python3 -m unittest server/test_status_server.py"""
 import json
+import os
 import re
 import shutil
 import socket
@@ -445,9 +446,15 @@ class LimitsTest(unittest.TestCase):
         self.addCleanup(s.close)
         return s
 
+    def limit(self, **values):
+        for name, value in values.items():
+            patch = unittest.mock.patch.object(status_server, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
     def test_silent_connection_is_closed(self):
-        with unittest.mock.patch.object(status_server, "REQUEST_TIMEOUT_SEC", 0.3):
-            server, base = self.serve()
+        self.limit(REQUEST_TIMEOUT_SEC=0.3)
+        server, base = self.serve()
         idle = self.connect(server)
         half = self.connect(server)
         half.sendall(b"POST /status HTTP/1.1\r\nHost: x\r\nContent-Length: 500\r\n\r\n{")
@@ -455,23 +462,43 @@ class LimitsTest(unittest.TestCase):
         self.assertEqual(half.recv(100), b"", "also in the middle of a request")
         self.assertEqual(http(base, "GET", "/health")[0], 200)
 
-    def test_connections_are_limited_and_come_back(self):
-        with unittest.mock.patch.object(status_server, "MAX_CONNECTIONS", 2):
-            server, base = self.serve()
+    def test_sending_a_byte_now_and_then_buys_no_time(self):
+        self.limit(REQUEST_TIMEOUT_SEC=1)
+        server, _ = self.serve()
+        slow = self.connect(server)
+        slow.settimeout(0.1)
+        started = time.monotonic()
+        slow.sendall(b"GET /health HTTP/1.1\r\nX: ")
+        while time.monotonic() - started < 5:
+            try:
+                slow.sendall(b"a")
+                self.assertEqual(slow.recv(100), b"")
+                break
+            except TimeoutError:
+                continue
+            except ConnectionError:
+                break
+        self.assertLess(time.monotonic() - started, 4)
+
+    def test_idle_connections_cannot_keep_others_out(self):
+        self.limit(MAX_CONNECTIONS=2)
+        server, base = self.serve()
         held = [self.connect(server) for _ in range(2)]
         for s in held:  # answered, so both are being served; they stay open (keep-alive)
             s.sendall(b"GET /health HTTP/1.1\r\nHost: x\r\n\r\n")
             self.assertIn(b"200", s.recv(1000))
-        self.assertEqual(self.connect(server).recv(100), b"", "the third is turned away")
-        held[0].close()
-        for _ in range(50):
-            try:
-                self.assertEqual(http(base, "GET", "/health")[0], 200)
-                break
-            except (urllib.error.URLError, ConnectionError):
-                time.sleep(0.05)
-        else:
-            self.fail("the freed place was not given out again")
+            time.sleep(0.05)
+        self.assertEqual(http(base, "GET", "/health")[0], 200, "a new client is served")
+        held[0].settimeout(5)
+        self.assertEqual(self.drain(held[0]), b"", "in the place of the one silent for longest")
+        for _ in range(20):
+            self.assertEqual(http(base, "GET", "/health")[0], 200)
+
+    @staticmethod
+    def drain(s):
+        while s.recv(1000):
+            pass
+        return b""
 
     @unittest.skipUnless(shutil.which("openssl"), "needs openssl")
     def test_stalled_tls_handshake_does_not_block_others(self):
@@ -489,12 +516,40 @@ class LimitsTest(unittest.TestCase):
             self.assertEqual(r.status, 200)
 
     def test_new_devices_are_refused_when_full(self):
+        self.limit(MAX_DEVICES=2)
         _, base = self.serve()
-        with unittest.mock.patch.object(status_server, "MAX_DEVICES", 2):
-            for name in ("a", "b"):
-                self.assertEqual(http(base, "POST", "/status", {**SAMPLE, "deviceId": name})[0], 201)
-            self.assertEqual(http(base, "POST", "/status", {**SAMPLE, "deviceId": "c"})[0], 503)
-            self.assertEqual(http(base, "POST", "/status", {**SAMPLE, "deviceId": "a"})[0], 201, "known ones go on")
+        for name in ("a", "b"):
+            self.assertEqual(http(base, "POST", "/status", {**SAMPLE, "deviceId": name})[0], 201)
+        self.assertEqual(http(base, "POST", "/status", {**SAMPLE, "deviceId": "c"})[0], 503)
+        self.assertEqual(http(base, "POST", "/status", {**SAMPLE, "deviceId": "a"})[0], 201, "known ones go on")
+
+    def test_a_long_silent_device_makes_room_for_a_new_one(self):
+        self.limit(MAX_DEVICES=2)
+        with tempfile.TemporaryDirectory() as tmp:
+            for n, name in enumerate(("oldest.jsonl", "oldest.jsonl.1", "old.jsonl")):
+                (Path(tmp) / name).write_text("")
+                os.utime(Path(tmp) / name, (1000 + n, 1000 + n))
+            store = status_server.StatusStore(Path(tmp))
+            store.add("new", SAMPLE)
+            self.assertEqual(sorted(f.name for f in Path(tmp).iterdir()), ["new.jsonl", "old.jsonl"],
+                             "files left from before the start count too")
+            store.add("newer", SAMPLE)
+            with self.assertRaises(status_server.TooManyDevices):
+                store.add("newest", SAMPLE)
+            self.assertEqual([d["deviceId"] for d in store.devices()], ["new", "newer"])
+
+    def test_history_in_memory_is_limited(self):
+        size = len(json.dumps(SAMPLE))
+        self.limit(MAX_HISTORY_BYTES=10 * size)
+        store = status_server.StatusStore(None)
+        store.add("quiet", SAMPLE)
+        for n in range(40):
+            store.add("busy", {**SAMPLE, "n": n})
+        self.assertEqual(len(store.history("quiet", 100)), 1, "the busy one pays")
+        kept = [r["n"] for r in store.history("busy", 100)]
+        self.assertEqual(kept, list(range(40 - len(kept), 40)))
+        self.assertLessEqual(len(kept), 9)
+        self.assertGreater(len(kept), 5)
 
     def test_report_files_do_not_grow_for_ever(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -507,6 +562,99 @@ class LimitsTest(unittest.TestCase):
                     self.assertLess(used, 13 * size)
             self.assertEqual(sorted(f.name for f in Path(tmp).iterdir()), ["cam.jsonl", "cam.jsonl.1"])
             self.assertEqual(status_server.StatusStore(Path(tmp)).latest("cam")["uptimeSec"], 39, "restart finds the newest")
+
+
+class WebPageTest(unittest.TestCase):
+    """Any page open in a browser on this machine can send requests to localhost."""
+
+    PAGE = "http://localhost:8081"
+
+    def setUp(self):
+        self.broker = FakeBroker()
+        self.addCleanup(self.broker.close)
+        self.server, self.base = start_server(mqtt=MqttSettings("127.0.0.1", self.broker.port, timeout_sec=1),
+                                              allow_origins=frozenset({self.PAGE}))
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        http(self.base, "POST", "/status", SAMPLE)
+
+    def test_a_foreign_page_cannot_stop_the_recording(self):
+        for origin in ("http://evil.example", "null", self.base):
+            code, _ = http(self.base, "POST", "/control", {"command": "stop"},
+                           {"Origin": origin, "Content-Type": "text/plain"})
+            self.assertEqual(code, 403, origin)
+            self.assertEqual(http(self.base, "POST", "/status", SAMPLE, {"Origin": origin})[0], 403)
+        self.assertEqual(self.broker.commands, [])
+
+    def test_the_allowed_page_can(self):
+        request = urllib.request.Request(self.base + "/control", method="OPTIONS", headers={"Origin": self.PAGE})
+        with urllib.request.urlopen(request, timeout=5) as r:
+            self.assertEqual((r.status, r.headers["Access-Control-Allow-Origin"]), (204, self.PAGE))
+            self.assertIn("Content-Type", r.headers["Access-Control-Allow-Headers"])
+        self.assertEqual(http(self.base, "POST", "/control", {"command": "stop"}, {"Origin": self.PAGE})[0], 200)
+        request = urllib.request.Request(self.base + "/status", headers={"Origin": self.PAGE})
+        with urllib.request.urlopen(request, timeout=5) as r:
+            self.assertEqual(r.headers["Access-Control-Allow-Origin"], self.PAGE)
+
+    def test_other_pages_get_no_permission(self):
+        request = urllib.request.Request(self.base + "/control", method="OPTIONS", headers={"Origin": "http://evil.example"})
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(request, timeout=5)
+        self.assertEqual(e.exception.code, 403)
+        self.assertIsNone(e.exception.headers["Access-Control-Allow-Origin"])
+
+
+class HostileJsonTest(unittest.TestCase):
+    def test_every_bad_body_gets_an_answer(self):
+        server, base = start_server()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        sample = json.dumps(SAMPLE)[:-1]
+        for body in ("[" * 100_000, '{"a":' + "9" * 5000 + "}", sample + ',"x":NaN}', sample + ',"x":1e999}', "\ud800x"):
+            request = urllib.request.Request(base + "/status", data=body.encode("utf-8", "surrogatepass"), method="POST")
+            with self.assertRaises(urllib.error.HTTPError, msg=body[:20]) as e:
+                urllib.request.urlopen(request, timeout=5)
+            self.assertEqual(e.exception.code, 400, body[:20])
+
+
+class MqttReadingTest(unittest.TestCase):
+    def serve_ack(self, before):
+        """A broker that sends `before(topic)` ahead of the ack."""
+        broker = FakeBroker()
+        self.addCleanup(broker.close)
+        original = broker._on_publish
+
+        def on_publish(topic, message):
+            for conn, _ in list(broker._subs):
+                before(conn, topic)
+            original(topic, message)
+        broker._on_publish = on_publish
+        return MqttSettings("127.0.0.1", broker.port, timeout_sec=1)
+
+    def test_a_huge_message_is_not_kept(self):
+        a, b = socket.socketpair()
+        self.addCleanup(a.close)
+        self.addCleanup(b.close)
+        threading.Thread(target=lambda: a.sendall(mqtt_control.publish_packet("t", b"x" * 5_000_000) + b"\xd0\x00"),
+                         daemon=True).start()
+        _, _, body = mqtt_control.read_packet(b)
+        self.assertEqual(len(body), mqtt_control.MAX_INCOMING_BYTES)
+        self.assertEqual(mqtt_control.read_packet(b)[0], mqtt_control.PINGRESP, "the rest was skipped")
+
+    def test_the_ack_after_a_huge_message_is_found(self):
+        settings = self.serve_ack(lambda c, t: c.sendall(mqtt_control.publish_packet(t + "/ack", b"[" * 3_000_000)))
+        self.assertTrue(mqtt_control.send_command(settings, "d", "ping")["ok"])
+
+    def test_a_trickling_broker_cannot_stretch_the_time_limit(self):
+        def trickle(conn, topic):
+            conn.sendall(b"\x30\x7f")
+            for _ in range(30):
+                conn.sendall(b"x")
+                time.sleep(0.1)
+        started = time.monotonic()
+        with self.assertRaises((mqtt_control.AckTimeout, mqtt_control.MqttError)):
+            mqtt_control.send_command(self.serve_ack(trickle), "d", "ping")
+        self.assertLess(time.monotonic() - started, 2)
 
 
 class ControlWithoutBrokerTest(unittest.TestCase):

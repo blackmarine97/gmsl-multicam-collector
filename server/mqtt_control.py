@@ -12,15 +12,20 @@ topic, also a per-device one such as gmsl/{deviceId}/cmd.
 
 One short connection per command keeps the server stateless: there is no session
 to keep alive or to recover after a broker restart. Only what this exchange needs
-is implemented (no QoS 2, no TLS, no retained or persistent sessions).
+is implemented (no QoS 2, no retained or persistent sessions).
 """
 from __future__ import annotations
 
 import json
 import socket
+import ssl
 import time
 import uuid
 from dataclasses import dataclass
+
+# Of a longer packet only this much is kept. An ack is under 1 KB, or up to 64 KB when it
+# quotes the command.
+MAX_INCOMING_BYTES = 256 << 10
 
 CONNECT, CONNACK, PUBLISH, PUBACK, SUBSCRIBE, SUBACK, PINGRESP, DISCONNECT = 1, 2, 3, 4, 8, 9, 13, 14
 
@@ -41,6 +46,7 @@ class MqttSettings:
     password: str | None = None
     timeout_sec: float = 5.0
     control_topic: str = "video/control"  # may contain {deviceId}
+    tls_ca: str | None = None  # CA certificate file; TLS is used when set
 
 
 def command_topic(settings: MqttSettings, device_id: str) -> str:
@@ -108,16 +114,21 @@ def parse_publish(flags: int, body: bytes) -> tuple[str, int, int, bytes]:
     return topic, qos, packet_id, body[pos:]
 
 
-def read_packet(sock: socket.socket) -> tuple[int, int, bytes]:
-    """Reads one packet: (type, flags, body). Raises ConnectionError when the peer closes."""
+def read_packet(sock: socket.socket, remaining=None) -> tuple[int, int, bytes]:
+    """Reads one packet: (type, flags, body). Raises ConnectionError when the peer closes.
+    `remaining` returns the seconds left: asked before every read, since a socket timeout
+    alone starts again with every byte."""
     def read_exact(n: int) -> bytes:
-        data = b""
-        while len(data) < n:
-            chunk = sock.recv(n - len(data))
+        data = bytearray()
+        while n:
+            if remaining:
+                sock.settimeout(remaining())
+            chunk = sock.recv(min(n, 65536))
             if not chunk:
                 raise ConnectionError("connection closed")
-            data += chunk
-        return data
+            n -= len(chunk)
+            data += chunk[:MAX_INCOMING_BYTES - len(data)]
+        return bytes(data)
 
     first = read_exact(1)[0]
     length, shift = 0, 0
@@ -154,14 +165,19 @@ def send_command(settings: MqttSettings, device_id: str, command: str, params: d
         sock = socket.create_connection((settings.host, settings.port), timeout=settings.timeout_sec)
     except OSError as e:
         raise MqttError(f"cannot connect to {settings.host}:{settings.port}: {e}") from e
+    if settings.tls_ca:
+        try:
+            sock = ssl.create_default_context(cafile=settings.tls_ca).wrap_socket(sock, server_hostname=settings.host)
+        except OSError as e:
+            sock.close()
+            raise MqttError(f"TLS with {settings.host}:{settings.port} failed: {e}") from e
 
     with sock:
         acked_by_broker = False
         try:
             sock.sendall(connect_packet(f"status-server-{uuid.uuid4().hex[:8]}", 30,
                                         settings.username, settings.password))
-            sock.settimeout(remaining())
-            kind, _, body = read_packet(sock)
+            kind, _, body = read_packet(sock, remaining)
             if kind != CONNACK or len(body) < 2:
                 raise MqttError("broker did not answer CONNECT")
             if body[1] != 0:
@@ -170,8 +186,7 @@ def send_command(settings: MqttSettings, device_id: str, command: str, params: d
             sock.sendall(subscribe_packet(1, topic_ack, 1))
             sock.sendall(publish_packet(topic_out, message, qos=1, packet_id=2))
             while True:
-                sock.settimeout(remaining())
-                kind, flags, body = read_packet(sock)
+                kind, flags, body = read_packet(sock, remaining)
                 if kind == SUBACK and body[2:3] == b"\x80":
                     raise MqttError("broker refused the ack subscription")
                 if kind == PUBACK and body[:2] == (2).to_bytes(2, "big"):
@@ -184,7 +199,7 @@ def send_command(settings: MqttSettings, device_id: str, command: str, params: d
                         continue
                     try:
                         ack = json.loads(payload)
-                    except (json.JSONDecodeError, UnicodeDecodeError):
+                    except (ValueError, RecursionError):
                         continue  # not ours or garbled; keep waiting for the matching one
                     if isinstance(ack, dict) and ack.get("id") == request_id:
                         try:

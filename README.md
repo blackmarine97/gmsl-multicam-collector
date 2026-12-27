@@ -297,7 +297,7 @@ The empty histogram rows between 1000 and 2000 us are left out here. The two par
 | 3 | 1.12 cores of 12 | 243 MB |
 | 4 | 1.42 cores of 12 | 304 MB |
 
-Loading the OpenCV libraries accounts for about 55 MB of this; a build without OpenCV peaked at 188 MB and 245 MB.
+Loading the OpenCV libraries accounts for about 35 MB of this; a build without OpenCV (and libcurl) peaked at 211 MB and 269 MB.
 
 **Control experiment (free-run)**: without the trigger, each sensor runs on its own oscillator (`--sync-mode freerun`). Their phases differ, so not a single complete set forms and verification **FAILS** (`samples/freerun_run/verify_sync.txt`). This shows the 2 ms result comes from the shared FSYNC trigger design rather than chance, and that the verification script actually catches violations. See [DESIGN.md §5](docs/DESIGN.md#5-동기화-설계) for the full analysis.
 

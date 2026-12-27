@@ -5,7 +5,8 @@ Standard library only (no pip install needed), so it runs identically on a
 developer machine, in CI and in the python:3.12-slim Docker image.
 
 Storage: in-memory ring buffer per device + append-only JSONL file
-(STATUS_DATA_DIR/<deviceId>.jsonl) so reports survive a restart for analysis.
+(STATUS_DATA_DIR/<deviceId>.jsonl) so reports survive a restart. Devices heard from
+in the last hour are known again as soon as the server is back.
 
 Control: POST /control is forwarded to the device over MQTT (video/control)
 and answered with the device's ack, when the server is given a broker (--mqtt-host).
@@ -42,6 +43,10 @@ REQUIRED_SECTIONS = {"channel_status": list, "sync_status": dict, "sensor_status
 # Reports without a deviceId (such as that example) are stored under this name.
 UNNAMED_DEVICE = "unnamed"
 MAX_BODY_BYTES = 1 << 20
+# After a restart only devices that reported this recently come back. Restoring every device ever
+# seen would make POST /control without a deviceId ambiguous.
+RESTORE_MAX_AGE_SEC = 3600
+RESTORE_MAX_BYTES = 4 << 20  # read from the end of each file, which grows without limit
 SPEC_PATH = Path(__file__).with_name("openapi.yaml")
 
 
@@ -97,6 +102,41 @@ class StatusStore:
         self._data_dir = data_dir
         if data_dir:
             data_dir.mkdir(parents=True, exist_ok=True)
+            for path in sorted(data_dir.glob("*.jsonl")):
+                try:
+                    self._restore(path)
+                except OSError as e:
+                    print(f"cannot restore {path.name}: {e}", flush=True)
+
+    def _restore(self, path: Path) -> None:
+        """Loads the end of a device's file, unless the device has been silent for long."""
+        if not DEVICE_ID_RE.fullmatch(path.stem):
+            return
+        with open(path, "rb") as f:
+            size = f.seek(0, os.SEEK_END)
+            start = max(0, size - RESTORE_MAX_BYTES)
+            f.seek(start)
+            data = f.read()
+        if data and not data.endswith(b"\n"):
+            # The server died while writing: keep the next report off that broken line.
+            with open(path, "ab") as f:
+                f.write(b"\n")
+        entries = deque(maxlen=self._max)
+        for line in data.split(b"\n")[1 if start else 0:]:
+            try:
+                entry = json.loads(line)
+                received = datetime.fromisoformat(entry["receivedAt"].replace("Z", "+00:00"))
+                if validate_status(entry["status"]) is None:
+                    entries.append((entry, received.timestamp()))
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue  # blank, cut off or not ours
+        if not entries or datetime.now(timezone.utc).timestamp() - entries[-1][1] > RESTORE_MAX_AGE_SEC:
+            return
+        last = entries[-1][0]
+        self._history[path.stem] = deque((e["status"] for e, _ in entries), maxlen=self._max)
+        self._meta[path.stem] = {"deviceId": path.stem, "reports": len(entries), "lastSeen": last["receivedAt"]}
+        if "state" in last["status"]:
+            self._meta[path.stem]["state"] = last["status"]["state"]
 
     def add(self, device_id: str, status: dict) -> str:
         received = utc_now()

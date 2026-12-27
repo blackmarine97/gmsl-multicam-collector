@@ -520,12 +520,12 @@ sequenceDiagram
     A->>N: start()
 
     Note over A: stop(): 생산자 먼저, 그다음 하류로 drain
-    A->>N: MQTT stop (종료 중 새 명령 차단)
+    A->>N: MQTT 명령 거절 시작 (연결은 유지)
     A->>T: stop() → 대기 중인 카메라 해제
     A->>C: stop() / join
     A->>S: stop() → 큐 close → 남은 프레임 처리 → flush (부분 세트까지)
     A->>R: stop() → 큐 drain → 마지막 세그먼트 close (.part → rename)
-    A->>N: 센서 stop, 최종 상태 보고 ("idle"), run_summary.json
+    A->>N: 센서 stop, 최종 상태("idle")를 MQTT와 HTTP로 보고, MQTT 연결 종료, run_summary.json
 ```
 
 종료 순서를 이렇게 정했기 때문에 **큐에 남은 프레임을 하나도 버리지 않습니다**. `BoundedQueue::close()`는 소비자를 깨우지만, 소비자는 남은 항목을 다 꺼낸 다음에야 `nullopt`를 받습니다.
@@ -622,7 +622,7 @@ sequenceDiagram
 - Prism 목 서버(`docker compose --profile mock`)를 띄워 우리 서버 없이도 계약을 확인할 수 있고,
 - C++ `StatusAggregator`가 이 스키마대로 문서를 만듭니다. C++ 통합 테스트와 Python 계약 테스트가 양쪽에서 필수 필드를 검사합니다.
 
-서버는 표준 라이브러리만으로 작성했습니다. pip 설치가 없어 개발 PC, CI, `python:3.12-slim` 이미지에서 똑같이 동작합니다. 장치별 링 버퍼(최근 1000건) + JSONL 파일 기록. 요청 본문 크기 상한, 경로·본문 deviceId 일치 검사(409)를 넣었습니다.
+서버는 표준 라이브러리만으로 작성했습니다. pip 설치가 없어 개발 PC, CI, `python:3.12-slim` 이미지에서 똑같이 동작합니다. 장치별 링 버퍼(최근 1000건) + JSONL 파일 기록. 다시 시작하면 최근 1시간 안에 보고한 장치를 파일 끝부분(최대 4 MB)에서 복원합니다. 오래된 장치까지 복원하면 장치를 지정하지 않은 요청이 모호해져서 제외했습니다. 요청 본문 크기 상한, 경로·본문 deviceId 일치 검사(409)를 넣었습니다.
 
 보고의 필수 항목은 과제 예시의 세 섹션(`channel_status`, `sync_status`, `sensor_status`)뿐이고, 나머지는 있으면 형식을 검사합니다. `deviceId`가 없는 보고는 `unnamed` 장치로 저장합니다. 이름을 밝힌 장치가 있으면 `GET /status`와 `POST /control`은 `unnamed`를 후보에서 뺍니다. 시험 삼아 보낸 보고 하나 때문에 실제 수집기의 조회와 제어가 "장치가 여러 대"라며 거절되지 않게 하려는 것입니다.
 

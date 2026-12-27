@@ -65,7 +65,7 @@ cmake --build build -j
 | `--channels`, `--resolution WxH`, `--fps` | Channel count (1–8), resolution, frame rate (20–30) |
 | `--sync-mode fsync\|freerun` | Shared trigger (default) / per-sensor free-running oscillator (for comparison) |
 | `--segment <s>` | File split interval |
-| `--container h264\|mp4` | Raw stream (survives a crash) or MP4 (plays anywhere) |
+| `--container h264\|mp4` | Raw stream or MP4 (plays anywhere, keeps frame times) |
 | `--status-url`, `--no-status` | HTTP status server / disable |
 | `--mqtt-host`, `--mqtt-port`, `--no-mqtt` | MQTT broker / disable |
 | `--print-config` | Print the effective configuration and exit |
@@ -310,11 +310,11 @@ scripts/run_tests.sh --sanitize
 
 | Suite | Count | Covers |
 |---|---|---|
-| C++ unit (`-L unit`) | 200 | Queue, buffer pool, histogram, sync algorithm (incl. an arrival-order-independence property test), sync window and `locked`, sync log files and sensor files split at the video's segment boundaries, channel supervisor, MP4 muxer, retention, saved-file list, pixel formats, device camera (fake device), file/webcam/network sources (fake device, manual trigger), asynchronous segment writer (ordering, error hand-off, close waits), CSV sensor replay, Prometheus format, segment scheduler, MQTT codec (byte-exact against the spec), command parsing & dispatch, controller input validation, sensors, x264 (SPS/PPS/IDR), channel recorder, recording dispatcher (sets over the skew limit), stage threads (exceptions reach the owner), status reporter (backoff), config & CLI (incl. the 20–30 s report interval) |
+| C++ unit (`-L unit`) | 203 | Queue, buffer pool, histogram, sync algorithm (incl. an arrival-order-independence property test), sync window and `locked`, sync log files and sensor files split at the video's segment boundaries, channel supervisor, MP4 muxer, retention, saved-file list, pixel formats, device camera (fake device), file/webcam/network sources (fake device, manual trigger), asynchronous segment writer (ordering, error hand-off, close waits), CSV sensor replay, Prometheus format, segment scheduler, MQTT codec (byte-exact against the spec), command parsing & dispatch, controller input validation, sensors, x264 (SPS/PPS/IDR), channel recorder, recording dispatcher (sets over the skew limit), stage threads (exceptions reach the owner), status reporter (backoff), config & CLI (incl. the 20–30 s report interval) |
 | C++ integration (`-L integration`) | 44 | Full pipeline (skew, splitting and bitstream verified from files), channel recovery after a link failure, metrics endpoint, missing V4L2 devices, FSYNC vs free-run, margin under 2× jitter, HTTP reporting (in-process server; capture unaffected when the server is down), MQTT (fake broker over real TCP: command & ack, reconnect & resubscribe, keep-alive, remote control of a running pipeline, `video/status` and `video/control`), libcurl client, real ffmpeg (decoding, sample files through the whole pipeline with zero partial sets, a live UDP stream, an HLS playlist, an RTSP camera that drops its connection; skipped without ffmpeg), OpenCV device (colours and scaling of a decoded clip, missing camera) |
 | Python tools | 11 | `scripts/test_verify_tools.py`: `verify_sync.py`, `inspect_h264.py` and `align_sensors.py` give the right verdict on synthetic runs (a log without video, a 60 fps run, a half-written manifest row, a limit for a sensor without data) |
 | Python | 35 | Status server contract tests (`server/test_status_server.py`): reports restored after a restart, `POST /status` (incl. the assignment's example as printed), `GET /status`, `POST /control` against an in-process MQTT broker that answers like the collector (ack matching, rejection, device offline, broker down), MQTT encoding |
-| Python smoke | 39 checks | Whole system with real processes (`scripts/smoke_test.py`): starts the status server and collector as separate processes and checks exit codes, output files, `verify_sync.py`, `inspect_h264.py`, reports received by the server, `run_summary.json`, rejection of invalid config, graceful shutdown on SIGINT, MP4 output, the storage limit, and restarts keeping earlier recordings |
+| Python smoke | 42 checks | Whole system with real processes (`scripts/smoke_test.py`): starts the status server and collector as separate processes and checks exit codes, output files, `verify_sync.py`, `inspect_h264.py`, reports received by the server, `run_summary.json`, rejection of invalid config, graceful shutdown on SIGINT, MP4 output, playback of MP4 files after the collector is killed, the storage limit, and restarts keeping earlier recordings |
 | Real broker | 29 checks, 38 with TLS | `scripts/test_real_broker.sh` against real Mosquitto: commands, events, `video/status` and `video/control`, broker restart, Last Will, and `GET /status` / `POST /control` from the status server through the broker to a running collector; a TLS build adds MQTT over TLS and HTTPS, including rejected certificates and tokens |
 
 The smoke test can also be run on its own (defaults: 4ch, 1920×1080, 30 fps, 8 s):
@@ -323,13 +323,13 @@ The smoke test can also be run on its own (defaults: 4ch, 1920×1080, 30 fps, 8 
 python3 scripts/smoke_test.py --bin build/src/gmsl_collector
 ```
 
-All 244 C++ tests pass in Release (with and without TLS), **AddressSanitizer + UBSan** and **ThreadSanitizer** builds, with zero sanitizer reports. The GCC 11 TSan false positive on `condition_variable::wait_for` and its workaround are described in [DEVLOG §6](docs/DEVLOG.md#6-threadsanitizer가-경고-450개를-냈다-도구-버그-확인과-우회).
+All 247 C++ tests pass in Release (with and without TLS), **AddressSanitizer + UBSan** and **ThreadSanitizer** builds, with zero sanitizer reports. The GCC 11 TSan false positive on `condition_variable::wait_for` and its workaround are described in [DEVLOG §6](docs/DEVLOG.md#6-threadsanitizer가-경고-450개를-냈다-도구-버그-확인과-우회).
 
-**Coverage**: the C++ tests execute **90.6 %** of the 4,354 lines in `src/` (measured without libcurl, so its client is not included; `main.cpp` runs only in the smoke test and is not counted).
+**Coverage**: the C++ tests execute **90.8 %** of the 4,465 lines in `src/` (measured without libcurl, so its client is not included; `main.cpp` runs only in the smoke test and is not counted).
 
 | app | capture | codec | control | core | net | sensor | storage | sync |
 |---|---|---|---|---|---|---|---|---|
-| 89.0 % | 83.6 % | 89.2 % | 92.7 % | 93.2 % | 90.9 % | 95.9 % | 95.6 % | 96.4 % |
+| 89.0 % | 83.6 % | 89.2 % | 92.7 % | 93.2 % | 90.9 % | 95.9 % | 96.0 % | 96.4 % |
 
 The largest gaps are `V4l2Device.cpp` (12.5 %) and the camera part of `OpenCvVideoDevice.cpp` (63.1 % overall), which need a real camera. CI fails below 85 %. The script needs only GCC's `gcov`:
 
@@ -375,7 +375,7 @@ docker/      Mosquitto, Prometheus and Grafana configuration
 ## 7. Known limitations
 
 - **Linux only**: uses POSIX sockets. On Windows, run it in WSL2 or Docker.
-- **MP4 and crashes**: the MP4 index is written when a segment closes, so a crash leaves the current segment unplayable. Raw `.h264` (the default) stays decodable up to the cut.
+- **A crash loses the last second**: a segment being written when the process dies stays as `.part` and plays up to about the last second, in both formats (see [§8](#mp4-output)). The files are not synced to the disk each time, so a power cut can lose more; that has not been tested.
 - **MQTT publishes at QoS 0, subscribes at QoS 1**: command acks are matched by request ID, so if an ack is lost the controller re-sends the request. Rationale in DESIGN.md §9.3.
 - **Docker**: the main stack was run by hand on Docker Desktop with WSL 2 (status reports, MQTT commands, link failure and recovery; a recording of 41 segments on each of 4 channels passed verification with a maximum skew of 982 us). The Grafana dashboard was checked in a browser: all six panels show data, and an injected link failure appears in the channel, frame rate and loss panels. CI builds the same stack, sends it commands and verifies its recording on every push.
 - **Webcam tested only through WSL**: a Logitech C920 was recorded through OpenCV at 1280×720 for 20 s, attached to WSL 2 with usbipd-win: 553 frames, no reconnect, and `inspect_h264.py` passed. `verify_sync.py` passed every check but the frame rate (31.3 fps between frames, 28.7 fps on average; see above). The same camera plugged straight into the PC was read by a small Windows program and passed to the collector as an HTTP stream: 575 frames in 20 s, none lost in the collector, and both tools passed. The `webcam` backend itself has still not run on a Linux machine with the camera on its own USB port. See DEVLOG §17, §20 and §22. A real RTSP camera has not been tried: RTSP is tested with a small in-process RTSP server (`tests/support/FakeRtspServer`) that a real ffmpeg connects to (H.264 over RTP/TCP), including a dropped connection. HLS was tested with a local 30 fps stream only (601 frames in 20 s).
@@ -400,9 +400,10 @@ scripts/send_command.sh inject_link_failure '{"channel":1,"seconds":2}'
 ```bash
 ./build/src/gmsl_collector --container mp4 --output output --duration 10 --no-mqtt --no-status
 ```
+While recording, the file is a fragmented MP4 that gains a complete piece every second; closing a segment turns it into an ordinary MP4. If the collector is killed, the open segment stays as `ch0_seg000000.mp4.part` and plays up to the last piece: rename it to `.mp4`, or give it to ffmpeg or VLC as it is. Unfinished files are not listed in `segments.csv`.
 
 ### Disk limits
-Over the limit, the oldest segment is deleted on all channels together, so what remains is always a synchronized recording. The newest segment is never deleted. Earlier runs count towards the limit and are deleted first; a run directory disappears with its last segment. Incomplete `.part` files from a crashed run are removed at startup.
+Over the limit, the oldest segment is deleted on all channels together, so what remains is always a synchronized recording. The newest segment is never deleted. Earlier runs count towards the limit and are deleted first; a run directory disappears with its last segment. Unfinished `.part` files of a crashed run are kept and count towards the limit too; only those without a picture are removed at startup.
 
 ```json
 { "storage": { "maxTotalMB": 10000, "minFreeMB": 2000 } }

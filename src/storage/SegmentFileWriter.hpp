@@ -37,10 +37,14 @@ protected:
 
     virtual void beginMedia(std::ostream& out, const SegmentInfo& info) = 0;
     virtual void writeMedia(std::ostream& out, const EncodedPacket& packet) = 0;
+    /// Called about once a second, before the next packet: write out what is still held
+    /// back, so that a crash loses no more than this. The files are flushed afterwards.
+    virtual void checkpointMedia(std::ostream&) {}
     virtual void finishMedia(std::ostream& out) = 0;
 
 private:
     void discard() noexcept;
+    void checkpointIfDue(const EncodedPacket& packet);
 
     const std::filesystem::path root_;
     const std::shared_ptr<SegmentManifest> manifest_;
@@ -51,6 +55,7 @@ private:
     std::filesystem::path framesPath_;
     SegmentEntry current_;
     std::uint64_t totalBytes_{0};
+    std::int64_t checkpointPts_{0};
     std::optional<std::uint64_t> lastIndex_;
     unsigned attempt_{0};
     bool failed_{false};  // a write of the open segment failed

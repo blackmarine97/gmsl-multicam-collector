@@ -61,8 +61,8 @@ void Application::build() {
         probe->flush();
     }
     runDir_ = std::make_unique<RunDirectory>(config_.outputDir);
-    if (const auto stale = SegmentRetention::removeStaleParts(config_.outputDir); stale > 0)
-        LOG_WARN("app", "removed " << stale << " incomplete file(s) from a previous run");
+    if (const auto empty = SegmentRetention::removeEmptyParts(config_.outputDir); empty > 0)
+        LOG_WARN("app", "removed " << empty << " empty segment file(s) of a previous run");
     runDir_->create();
     const std::filesystem::path out = runDir_->path();
     const auto channels = static_cast<std::size_t>(v.channels);

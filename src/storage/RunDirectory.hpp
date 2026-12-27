@@ -10,7 +10,7 @@ namespace gmsl {
 /// (<base>/run_<UTC time>), so a restart can never overwrite an earlier recording.
 ///
 /// While the object lives it holds a lock on the base directory. A second collector
-/// on the same base fails at startup: otherwise each one's cleanup (stale .part files,
+/// on the same base fails at startup: otherwise each one's cleanup (empty .part files,
 /// storage limits) could delete files the other is still writing.
 class RunDirectory {
 public:

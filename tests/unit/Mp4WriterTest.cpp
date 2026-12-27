@@ -80,6 +80,7 @@ TEST(Mp4Writer, RealEncoderProducesAWellFormedFile) {
     EXPECT_TRUE(boxes.count("ftyp"));
     EXPECT_TRUE(boxes.count("mdat"));
     EXPECT_TRUE(boxes.count("moov"));
+    EXPECT_FALSE(boxes.count("moof")) << "a closed file is an ordinary MP4";
 
     const auto stsz = findBox(file, "stsz", boxes.at("moov"));
     ASSERT_NE(stsz, std::string::npos);
@@ -138,5 +139,79 @@ TEST(Mp4Writer, EmptySegmentStillClosesCleanly) {
         EXPECT_NO_THROW(w.close());
     }
     EXPECT_TRUE(std::filesystem::exists(dir / "ch0/ch0_seg000000.mp4"));
+    std::filesystem::remove_all(dir);
+}
+
+namespace {
+const std::vector<std::uint8_t> kIdr = {0, 0, 0, 1, 0x67, 0x64, 0, 0x1F, 0, 0, 0, 1, 0x68, 0xEE, 0, 0, 0, 1, 0x65, 0x88};
+
+/// The n-th packet of a 30 fps stream with a keyframe every second. The slice carries n.
+EncodedPacket packetAt(int n) {
+    const auto id = static_cast<std::uint8_t>(n + 1);
+    std::vector<std::uint8_t> data = n % 30 == 0 ? kIdr : std::vector<std::uint8_t>{0, 0, 0, 1, 0x41, 0x9A};
+    data.push_back(id);
+    return {data, 1'000'000 + n * 1'000'000LL / 30, n % 30 == 0};
+}
+
+/// Samples per moof, and the decode time each one starts at.
+std::vector<std::pair<std::uint32_t, std::uint64_t>> fragments(const std::vector<std::uint8_t>& b) {
+    std::vector<std::pair<std::uint32_t, std::uint64_t>> found;
+    for (std::size_t at = findBox(b, "moof"); at != std::string::npos; at = findBox(b, "moof", at + 8)) {
+        const auto tfdt = findBox(b, "tfdt", at);
+        found.emplace_back(be32(b, findBox(b, "trun", at) + 12),
+                           (std::uint64_t{be32(b, tfdt + 12)} << 32) | be32(b, tfdt + 16));
+    }
+    return found;
+}
+}  // namespace
+
+/// What a crash leaves behind is the .part file as it is on disk before close().
+TEST(Mp4Writer, UnclosedFileIsPlayableUpToTheLastFragment) {
+    const auto dir = std::filesystem::temp_directory_path() / "gmsl_mp4_crash_test";
+    std::filesystem::remove_all(dir);
+    Mp4SegmentFileWriter w(dir, nullptr);
+    w.open({0, 0, 0, 16, 16});
+    for (int n = 0; n < 75; ++n) w.write(packetAt(n), {});
+
+    const auto file = readFile(dir / "ch0/ch0_seg000000.mp4.part");
+    const auto boxes = topLevelBoxes(file);
+    ASSERT_TRUE(boxes.count("moov")) << "readable without close()";
+    EXPECT_LT(boxes.at("moov"), boxes.at("moof"));
+    EXPECT_NE(findBox(file, "mvex", boxes.at("moov")), std::string::npos);
+    EXPECT_NE(findBox(file, "avcC", boxes.at("moov")), std::string::npos);
+    const auto found = fragments(file);
+    ASSERT_EQ(found.size(), 2u) << "one per second; the last half second is still in memory";
+    EXPECT_EQ(found[0], (std::pair<std::uint32_t, std::uint64_t>{30, 0}));
+    EXPECT_EQ(found[1], (std::pair<std::uint32_t, std::uint64_t>{30, 90'000}));
+
+    const auto csv = readFile(dir / "ch0/ch0_seg000000.frames.csv.part");
+    EXPECT_GE(std::count(csv.begin(), csv.end(), '\n'), 61) << "their capture times are on disk too";
+    w.close();
+    std::filesystem::remove_all(dir);
+}
+
+TEST(Mp4Writer, ClosedFileIndexesTheSamplesOfEveryFragment) {
+    const auto dir = std::filesystem::temp_directory_path() / "gmsl_mp4_index_test";
+    std::filesystem::remove_all(dir);
+    constexpr int kCount = 75;
+    {
+        Mp4SegmentFileWriter w(dir, nullptr);
+        w.open({0, 0, 0, 16, 16});
+        for (int n = 0; n < kCount; ++n) w.write(packetAt(n), {});
+        w.close();
+    }
+    const auto file = readFile(dir / "ch0/ch0_seg000000.mp4");
+    const auto boxes = topLevelBoxes(file);
+    EXPECT_EQ(boxes.size(), 3u) << "ftyp, mdat, moov";
+    const auto stsz = findBox(file, "stsz", boxes.at("moov"));
+    const auto co64 = findBox(file, "co64", boxes.at("moov"));
+    ASSERT_EQ(be32(file, co64 + 12), static_cast<std::uint32_t>(kCount));
+    for (std::uint32_t n = 0; n < kCount; ++n) {
+        const std::uint32_t size = be32(file, stsz + 20 + n * 4);
+        const std::uint32_t offset = be32(file, co64 + 20 + n * 8);
+        ASSERT_EQ(be32(file, offset), size - 4) << "sample " << n << " starts with its NAL length";
+        EXPECT_EQ(file[offset + 4], n % 30 == 0 ? 0x65 : 0x41);
+        EXPECT_EQ(file[offset + size - 1], n + 1) << "and is the packet written n-th";
+    }
     std::filesystem::remove_all(dir);
 }

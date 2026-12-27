@@ -114,15 +114,39 @@ TEST(SegmentRetention, ConcurrentClosesAreSafe) {
     EXPECT_LE(s.retainedBytes, 1400u);
 }
 
-TEST(SegmentRetention, RemovesStalePartFilesOnly) {
+/// Regression: every .part file was deleted at startup, so restarting after a crash
+/// threw away the video that had survived it.
+TEST(SegmentRetention, OnlyPartFilesWithoutAPictureAreRemoved) {
     Fixture f("gmsl_retention_parts");
     fs::create_directories(f.root / "ch0");
-    std::ofstream(f.root / "ch0/a.h264.part") << "x";
-    std::ofstream(f.root / "ch0/a.frames.csv.part") << "x";
-    std::ofstream(f.root / "ch0/b.h264") << "x";
-    EXPECT_EQ(SegmentRetention::removeStaleParts(f.root), 2u);
-    EXPECT_TRUE(f.exists("ch0/b.h264"));
-    EXPECT_EQ(SegmentRetention::removeStaleParts(f.root / "missing"), 0u);
+    const auto put = [&](const char* name, std::size_t bytes) { std::ofstream(f.root / "ch0" / name) << std::string(bytes, 'x'); };
+    put("ch0_seg000000.mp4", 10);
+    put("ch0_seg000001.mp4.part", 5000);
+    put("ch0_seg000001.frames.csv.part", 10);
+    put("ch0_seg000002.mp4.part", 44);
+    put("ch0_seg000002.frames.csv.part", 10);
+    EXPECT_EQ(SegmentRetention::removeEmptyParts(f.root), 1u);
+    EXPECT_TRUE(f.exists("ch0/ch0_seg000000.mp4"));
+    EXPECT_TRUE(f.exists("ch0/ch0_seg000001.mp4.part"));
+    EXPECT_TRUE(f.exists("ch0/ch0_seg000001.frames.csv.part"));
+    EXPECT_FALSE(f.exists("ch0/ch0_seg000002.mp4.part"));
+    EXPECT_FALSE(f.exists("ch0/ch0_seg000002.frames.csv.part"));
+    EXPECT_EQ(SegmentRetention::removeEmptyParts(f.root / "missing"), 0u);
+}
+
+TEST(SegmentRetention, UnfinishedSegmentsOfAPreviousRunCountAndAreDeletedInTurn) {
+    Fixture f("gmsl_retention_unfinished");
+    Fixture old("gmsl_retention_unfinished_old");
+    fs::create_directories(old.root / "ch0");
+    std::ofstream(old.root / "ch0/ch0_seg000003.h264.part") << std::string(700, 'x');
+    std::ofstream(old.root / "ch0/ch0_seg000003.frames.csv.part") << "x";
+    SegmentRetention r(f.root, {1000, 0});
+    r.addPreviousRun(old.root);
+    EXPECT_EQ(r.stats().retainedBytes, 700u);
+    r.onSegmentClosed(f.segment(0, 0, 400));
+    EXPECT_FALSE(old.exists("ch0/ch0_seg000003.h264.part"));
+    EXPECT_FALSE(old.exists("ch0/ch0_seg000003.frames.csv.part"));
+    EXPECT_EQ(r.stats().retainedBytes, 400u);
 }
 
 TEST(SegmentRetention, PreviousRunsAreDeletedFirstAndCountTowardsTheLimit) {

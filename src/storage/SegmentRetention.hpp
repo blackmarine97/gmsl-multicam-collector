@@ -36,7 +36,7 @@ public:
     /// `probe` defaults to the real filesystem; tests inject a fake.
     SegmentRetention(std::filesystem::path root, RetentionPolicy policy, FreeSpaceProbe probe = {});
 
-    /// Adds the segments of an earlier run. Call oldest run first, before recording starts.
+    /// Adds the segments of an earlier run, including unfinished ones (*.part). Call oldest run first, before recording starts.
     void addPreviousRun(const std::filesystem::path& runRoot);
 
     /// Thread-safe; called by channel recorder threads as segments close.
@@ -47,8 +47,9 @@ public:
     /// Set before recording starts.
     void onDeleted(std::function<void(const SegmentEntry&)> handler) { onDeleted_ = std::move(handler); }
 
-    /// Removes *.part files left behind by a crashed run. Returns how many.
-    static std::size_t removeStaleParts(const std::filesystem::path& root);
+    /// Removes the unfinished segments (*.part) of a crashed run that hold no picture,
+    /// with their .frames.csv.part. The others are playable and stay. Returns how many.
+    static std::size_t removeEmptyParts(const std::filesystem::path& root);
     /// Removes <directory>/<name>_seg<N>.csv for every N <= `index`. Sensor and sync log
     /// files share the video's segment numbers, so these cover only deleted video time.
     /// Returns how many.

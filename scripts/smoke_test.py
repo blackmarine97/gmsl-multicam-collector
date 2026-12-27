@@ -20,8 +20,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -53,6 +55,31 @@ def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
+
+
+def fragment_samples(data: bytes) -> list[int]:
+    """Frames in each whole moof + mdat pair of an MP4 that was never closed."""
+    counts, pos, pending = [], 0, None
+    while pos + 8 <= len(data):
+        size, kind = struct.unpack(">I4s", data[pos:pos + 8])
+        if size < 8 or pos + size > len(data):
+            break
+        if kind == b"moof":
+            trun = data.index(b"trun", pos)
+            pending = struct.unpack(">I", data[trun + 8:trun + 12])[0]
+        elif kind == b"mdat" and pending is not None:
+            counts.append(pending)
+            pending = None
+        pos += size
+    return counts
+
+
+def decoded_frames(path: Path) -> int | None:
+    """Frames ffmpeg gets out of a file; None without ffmpeg."""
+    if not shutil.which("ffmpeg"):
+        return None
+    p = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-f", "framecrc", "-"], capture_output=True, text=True, timeout=60)
+    return sum(1 for line in p.stdout.splitlines() if line and not line.startswith("#"))
 
 
 def http_json(url: str):
@@ -188,6 +215,29 @@ def main() -> int:
         code, text = run_script("verify_sync.py", mp4)
         checks.check("mp4 run passes sync verification", code == 0)
 
+        killed = work / "killed"
+        proc = subprocess.Popen([str(args.bin), "--output", str(killed), "--resolution", "640x360", "--container", "mp4",
+                                 "--segment", "60", "--duration", "60", "--no-mqtt", "--no-status", "--log-level", "warn"])
+        try:
+            parts, deadline = [], time.monotonic() + 30
+            while time.monotonic() < deadline and proc.poll() is None:
+                parts = sorted(killed.glob("run_*/ch*/*.mp4.part"))
+                if len(parts) == 4 and all(len(fragment_samples(p.read_bytes())) >= 3 for p in parts):
+                    break
+                time.sleep(0.1)
+        finally:
+            proc.kill()  # SIGKILL: no chance to close anything
+            proc.wait(timeout=10)
+        saved = [sum(fragment_samples(p.read_bytes())) for p in parts]
+        checks.check("killed mp4 run keeps the frames recorded so far", len(saved) == 4 and min(saved) >= 60, f"frames {saved}")
+        decoded = [decoded_frames(p) for p in parts]
+        checks.check("ffmpeg plays the unfinished mp4 files", None in decoded or decoded == saved and len(saved) == 4,
+                     "skipped: no ffmpeg" if None in decoded else f"frames {decoded}")
+
+        p = subprocess.run([str(args.bin), "--output", str(killed), "--resolution", "640x360", "--duration", "1", "--no-mqtt",
+                            "--no-status", "--log-level", "warn"], capture_output=True, text=True, timeout=60)
+        checks.check("restarting keeps the unfinished files", p.returncode == 0 and len(parts) == 4 and all(f.exists() for f in parts))
+
         print("\n[9] storage limit")
         limited = work / "limited"
         limit_cfg = work / "limit.json"
@@ -229,7 +279,6 @@ def main() -> int:
     if args.keep or not checks.passed:
         print(f"output kept in {work}")
     else:
-        import shutil
         shutil.rmtree(work, ignore_errors=True)
     return 0 if checks.passed else 1
 

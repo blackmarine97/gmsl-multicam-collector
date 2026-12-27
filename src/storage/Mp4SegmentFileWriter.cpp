@@ -97,6 +97,79 @@ Bytes stsd(int width, int height, const Bytes& sps, const Bytes& pps) {
     return fullBox("stsd", 0, 0, p);
 }
 
+Bytes moovBox(int width, int height, const Bytes& stbl, std::int64_t duration, bool fragmented) {
+    Bytes url = fullBox("url ", 0, 1, {});
+    Bytes p;
+    u32(p, 1);
+    append(p, url);
+    const Bytes dinf = box("dinf", fullBox("dref", 0, 0, p));
+    Bytes vmhd;
+    zeros(vmhd, 8);
+    const Bytes minf = box("minf", concat({fullBox("vmhd", 0, 1, vmhd), dinf, box("stbl", stbl)}));
+
+    const auto duration32 = static_cast<std::uint32_t>(std::min<std::int64_t>(duration, std::numeric_limits<std::uint32_t>::max()));
+    p.clear();
+    u32(p, 0);  // creation
+    u32(p, 0);  // modification
+    u32(p, kTimescale);
+    u32(p, duration32);
+    u16(p, 0x55C4);  // language "und"
+    u16(p, 0);
+    const Bytes mdhd = fullBox("mdhd", 0, 0, p);
+    p.clear();
+    u32(p, 0);
+    text(p, "vide");
+    zeros(p, 12);
+    const char name[] = "VideoHandler";
+    p.insert(p.end(), name, name + sizeof(name));
+    const Bytes hdlr = fullBox("hdlr", 0, 0, p);
+    const Bytes mdia = box("mdia", concat({mdhd, hdlr, minf}));
+
+    p.clear();
+    u32(p, 0);
+    u32(p, 0);
+    u32(p, 1);  // track id
+    u32(p, 0);
+    u32(p, duration32);
+    zeros(p, 8);
+    u16(p, 0);  // layer
+    u16(p, 0);  // alternate group
+    u16(p, 0);  // volume
+    u16(p, 0);
+    identityMatrix(p);
+    u32(p, static_cast<std::uint32_t>(width) << 16);
+    u32(p, static_cast<std::uint32_t>(height) << 16);
+    const Bytes trak = box("trak", concat({fullBox("tkhd", 0, 3, p), mdia}));
+
+    p.clear();
+    u32(p, 0);
+    u32(p, 0);
+    u32(p, kTimescale);
+    u32(p, duration32);
+    u32(p, 0x00010000);  // rate 1.0
+    u16(p, 0x0100);      // volume 1.0
+    zeros(p, 10);
+    identityMatrix(p);
+    zeros(p, 24);
+    u32(p, 2);  // next track id
+    Bytes moov = concat({fullBox("mvhd", 0, 0, p), trak});
+    if (fragmented) {
+        p.clear();
+        u32(p, 1);     // track id
+        u32(p, 1);     // sample description
+        zeros(p, 12);  // no defaults: every sample carries its duration, size and flags
+        append(moov, box("mvex", fullBox("trex", 0, 0, p)));
+    }
+    return box("moov", moov);
+}
+
+/// Sample table of the fragmented file: the samples are described by each moof.
+Bytes emptyStbl(int width, int height, const Bytes& sps, const Bytes& pps) {
+    const Bytes none(4, 0);  // entry count 0
+    return concat({stsd(width, height, sps, pps), fullBox("stts", 0, 0, none), fullBox("stsc", 0, 0, none),
+                   fullBox("stsz", 0, 0, Bytes(8, 0)), fullBox("stco", 0, 0, none)});
+}
+
 }  // namespace
 
 std::vector<std::pair<std::size_t, std::size_t>> splitAnnexB(const std::vector<std::uint8_t>& d) {
@@ -121,6 +194,11 @@ std::vector<std::pair<std::size_t, std::size_t>> splitAnnexB(const std::vector<s
     return nals;
 }
 
+void Mp4SegmentFileWriter::put(std::ostream& out, const std::vector<std::uint8_t>& bytes) {
+    out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    position_ += bytes.size();
+}
+
 void Mp4SegmentFileWriter::beginMedia(std::ostream& out, const SegmentInfo& info) {
     if (info.width <= 0 || info.height <= 0) throw std::invalid_argument("MP4: segment needs frame dimensions");
     width_ = info.width;
@@ -128,6 +206,11 @@ void Mp4SegmentFileWriter::beginMedia(std::ostream& out, const SegmentInfo& info
     sps_.clear();
     pps_.clear();
     samples_.clear();
+    pending_.clear();
+    fragmentFirst_ = 0;
+    fragmentCount_ = 0;
+    nextDts_ = 0;
+    position_ = 0;
 
     Bytes ftypPayload;
     text(ftypPayload, "isom");
@@ -136,21 +219,15 @@ void Mp4SegmentFileWriter::beginMedia(std::ostream& out, const SegmentInfo& info
     text(ftypPayload, "iso6");
     text(ftypPayload, "avc1");
     text(ftypPayload, "mp41");
-    const Bytes ftyp = box("ftyp", ftypPayload);
-    out.write(reinterpret_cast<const char*>(ftyp.data()), static_cast<std::streamsize>(ftyp.size()));
+    put(out, box("ftyp", ftypPayload));
 
-    // mdat with a 64-bit size so long segments cannot overflow; patched on close.
-    mdatStart_ = ftyp.size();
-    Bytes header;
-    u32(header, 1);
-    text(header, "mdat");
-    u64(header, 0);
-    out.write(reinterpret_cast<const char*>(header.data()), static_cast<std::streamsize>(header.size()));
-    position_ = mdatStart_ + header.size();
+    // Becomes the header of one big mdat on close (64-bit size: long segments cannot overflow).
+    mdatStart_ = position_;
+    put(out, box("free", Bytes(8, 0)));
 }
 
-void Mp4SegmentFileWriter::writeMedia(std::ostream& out, const EncodedPacket& packet) {
-    const std::uint64_t offset = position_;
+void Mp4SegmentFileWriter::writeMedia(std::ostream&, const EncodedPacket& packet) {
+    const std::uint64_t offset = pending_.size();
     std::uint32_t sampleSize = 0;
     for (const auto& [start, size] : splitAnnexB(packet.data)) {
         if (size == 0) continue;
@@ -166,30 +243,97 @@ void Mp4SegmentFileWriter::writeMedia(std::ostream& out, const EncodedPacket& pa
             continue;
         }
         if (type == kNalAud) continue;
-        Bytes length;
-        u32(length, static_cast<std::uint32_t>(size));
-        out.write(reinterpret_cast<const char*>(length.data()), 4);
-        out.write(reinterpret_cast<const char*>(begin), static_cast<std::streamsize>(size));
+        u32(pending_, static_cast<std::uint32_t>(size));
+        pending_.insert(pending_.end(), begin, begin + size);
         sampleSize += static_cast<std::uint32_t>(size + 4);
     }
-    position_ += sampleSize;
     samples_.push_back({offset, sampleSize, packet.pts, packet.keyframe});
 }
 
-void Mp4SegmentFileWriter::finishMedia(std::ostream& out) {
-    // Patch the real mdat size.
-    const std::uint64_t mdatSize = position_ - mdatStart_;
-    Bytes size;
-    u64(size, mdatSize);
-    out.seekp(static_cast<std::streamoff>(mdatStart_ + 8));
-    out.write(reinterpret_cast<const char*>(size.data()), 8);
-    out.seekp(0, std::ios::end);
+void Mp4SegmentFileWriter::writeFragment(std::ostream& out) {
+    const std::size_t count = samples_.size() - fragmentFirst_;
+    if (count == 0 || sps_.empty() || pps_.empty()) return;  // a segment starts with parameter sets
 
-    if (samples_.empty() || sps_.empty() || pps_.empty()) {
-        LOG_WARN("storage", "MP4 segment without samples or parameter sets; no index written");
-        return;
+    // Same timeline as in finishMedia(), but for this fragment only.
+    std::vector<std::int64_t> sorted;
+    sorted.reserve(count);
+    for (std::size_t i = fragmentFirst_; i < samples_.size(); ++i) sorted.push_back(toTicks(samples_[i].ptsUs));
+    std::sort(sorted.begin(), sorted.end());
+    if (fragmentCount_ == 0) {
+        baseTicks_ = sorted.front();
+        put(out, moovBox(width_, height_, emptyStbl(width_, height_, sps_, pps_), 0, true));
     }
 
+    std::vector<std::int64_t> dts;
+    dts.reserve(count);
+    for (const std::int64_t pts : sorted) {
+        dts.push_back(std::max(pts - baseTicks_, nextDts_));
+        nextDts_ = dts.back() + 1;
+    }
+
+    Bytes run;
+    std::int64_t duration = kTimescale / 30;
+    for (std::size_t i = 0; i < count; ++i) {
+        const Sample& sample = samples_[fragmentFirst_ + i];
+        // The last duration is a guess; the next fragment states its own start time.
+        if (i + 1 < count) duration = dts[i + 1] - dts[i];
+        u32(run, static_cast<std::uint32_t>(duration));
+        u32(run, sample.size);
+        u32(run, sample.keyframe ? 0x02000000 : 0x01010000);  // sync sample / depends on others
+        u32(run, static_cast<std::uint32_t>(static_cast<std::int32_t>(toTicks(sample.ptsUs) - baseTicks_ - dts[i])));
+    }
+
+    Bytes p;
+    u32(p, ++fragmentCount_);
+    const Bytes mfhd = fullBox("mfhd", 0, 0, p);
+    p.clear();
+    u32(p, 1);  // track id
+    const Bytes tfhd = fullBox("tfhd", 0, 0x020000, p);  // offsets count from the moof
+    p.clear();
+    u64(p, static_cast<std::uint64_t>(dts.front()));
+    const Bytes tfdt = fullBox("tfdt", 1, 0, p);
+    // moof[mfhd traf[tfhd tfdt trun]], then the 8-byte mdat header, then the first sample.
+    const std::size_t trunSize = 8 + 4 + 4 + 4 + run.size();
+    const std::size_t moofSize = 8 + mfhd.size() + 8 + tfhd.size() + tfdt.size() + trunSize;
+    p.clear();
+    u32(p, static_cast<std::uint32_t>(count));
+    u32(p, static_cast<std::uint32_t>(moofSize + 8));
+    append(p, run);
+    const Bytes trun = fullBox("trun", 1, 0x000F01, p);  // data offset; duration, size, flags, signed offset
+    put(out, box("moof", concat({mfhd, box("traf", concat({tfhd, tfdt, trun}))})));
+
+    Bytes header;
+    u32(header, static_cast<std::uint32_t>(pending_.size() + 8));
+    text(header, "mdat");
+    put(out, header);
+    for (std::size_t i = fragmentFirst_; i < samples_.size(); ++i) samples_[i].offset += position_;
+    put(out, pending_);
+    pending_.clear();
+    fragmentFirst_ = samples_.size();
+}
+
+void Mp4SegmentFileWriter::finishMedia(std::ostream& out) {
+    writeFragment(out);
+    const std::uint64_t mdatSize = position_ - mdatStart_;
+    if (samples_.empty() || sps_.empty() || pps_.empty())
+        LOG_WARN("storage", "MP4 segment without samples or parameter sets; no index written");
+    else
+        writeIndex(out);
+
+    // Only once the index is written does the file stop being a fragmented one: if this
+    // fails or the process dies before the last write, the fragments still play.
+    out.flush();
+    if (!out) throw std::runtime_error("cannot write the MP4 index (disk full?)");
+    Bytes header;
+    u32(header, 1);  // the size follows the type
+    text(header, "mdat");
+    u64(header, mdatSize);
+    out.seekp(static_cast<std::streamoff>(mdatStart_));
+    out.write(reinterpret_cast<const char*>(header.data()), static_cast<std::streamsize>(header.size()));
+    out.seekp(0, std::ios::end);
+}
+
+void Mp4SegmentFileWriter::writeIndex(std::ostream& out) {
     // Packets arrive in decode order. Sorted pts gives the decode timeline; the
     // difference to each sample's pts becomes its composition offset (B-frames).
     std::vector<std::int64_t> sortedPts;
@@ -273,62 +417,7 @@ void Mp4SegmentFileWriter::finishMedia(std::ostream& out) {
     append(p, co64Entries);
     append(stbl, fullBox("co64", 0, 0, p));
 
-    Bytes url = fullBox("url ", 0, 1, {});
-    p.clear();
-    u32(p, 1);
-    append(p, url);
-    const Bytes dinf = box("dinf", fullBox("dref", 0, 0, p));
-    Bytes vmhd;
-    zeros(vmhd, 8);
-    const Bytes minf = box("minf", concat({fullBox("vmhd", 0, 1, vmhd), dinf, box("stbl", stbl)}));
-
-    const auto duration32 = static_cast<std::uint32_t>(std::min<std::int64_t>(trackDuration, std::numeric_limits<std::uint32_t>::max()));
-    p.clear();
-    u32(p, 0);  // creation
-    u32(p, 0);  // modification
-    u32(p, kTimescale);
-    u32(p, duration32);
-    u16(p, 0x55C4);  // language "und"
-    u16(p, 0);
-    const Bytes mdhd = fullBox("mdhd", 0, 0, p);
-    p.clear();
-    u32(p, 0);
-    text(p, "vide");
-    zeros(p, 12);
-    const char name[] = "VideoHandler";
-    p.insert(p.end(), name, name + sizeof(name));
-    const Bytes hdlr = fullBox("hdlr", 0, 0, p);
-    const Bytes mdia = box("mdia", concat({mdhd, hdlr, minf}));
-
-    p.clear();
-    u32(p, 0);
-    u32(p, 0);
-    u32(p, 1);  // track id
-    u32(p, 0);
-    u32(p, duration32);
-    zeros(p, 8);
-    u16(p, 0);  // layer
-    u16(p, 0);  // alternate group
-    u16(p, 0);  // volume
-    u16(p, 0);
-    identityMatrix(p);
-    u32(p, static_cast<std::uint32_t>(width_) << 16);
-    u32(p, static_cast<std::uint32_t>(height_) << 16);
-    const Bytes trak = box("trak", concat({fullBox("tkhd", 0, 3, p), mdia}));
-
-    p.clear();
-    u32(p, 0);
-    u32(p, 0);
-    u32(p, kTimescale);
-    u32(p, duration32);
-    u32(p, 0x00010000);  // rate 1.0
-    u16(p, 0x0100);      // volume 1.0
-    zeros(p, 10);
-    identityMatrix(p);
-    zeros(p, 24);
-    u32(p, 2);  // next track id
-    const Bytes moov = box("moov", concat({fullBox("mvhd", 0, 0, p), trak}));
-    out.write(reinterpret_cast<const char*>(moov.data()), static_cast<std::streamsize>(moov.size()));
+    put(out, moovBox(width_, height_, stbl, trackDuration, false));
 }
 
 }  // namespace gmsl

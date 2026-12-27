@@ -5,6 +5,7 @@ import socket
 import tempfile
 import threading
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -380,6 +381,50 @@ class ControlTest(unittest.TestCase):
     def test_ambiguous_device(self):
         report(self.base, "cam-b")
         self.assertEqual(http(self.base, "POST", "/control", {"command": "stop"})[0], 400)
+
+
+class RestoreTest(unittest.TestCase):
+    """What a restarted server still knows from its data directory."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.addCleanup(self.tmp.cleanup)
+
+    def write(self, device, received, tail=""):
+        line = json.dumps({"receivedAt": received, "status": {**ASSIGNMENT_EXAMPLE, "deviceId": device}})
+        (self.dir / f"{device}.jsonl").write_text(line + "\n" + tail)
+
+    def test_reports_survive_a_restart(self):
+        first = status_server.StatusStore(self.dir)
+        for n in range(3):
+            first.add("cam-a", {**ASSIGNMENT_EXAMPLE, "deviceId": "cam-a", "state": "recording", "n": n})
+        again = status_server.StatusStore(self.dir)
+        self.assertEqual(again.latest("cam-a")["n"], 2)
+        self.assertEqual([s["n"] for s in again.history("cam-a", 10)], [0, 1, 2])
+        self.assertEqual(again.devices(), first.devices())
+
+    def test_devices_silent_for_long_are_not_restored(self):
+        self.write("old-rig", "2020-01-01T00:00:00.000Z")
+        self.write("new-rig", status_server.utc_now())
+        self.assertEqual([d["deviceId"] for d in status_server.StatusStore(self.dir).devices()], ["new-rig"])
+
+    def test_a_cut_off_last_line_costs_only_itself(self):
+        self.write("cam-a", status_server.utc_now(), tail='{"receivedAt": "2026-')
+        (self.dir / "junk.jsonl").write_bytes(b"\xff\xfe not json\n[]\n7\n")
+        store = status_server.StatusStore(self.dir)
+        self.assertEqual([d["deviceId"] for d in store.devices()], ["cam-a"])
+        store.add("cam-a", {**ASSIGNMENT_EXAMPLE, "deviceId": "cam-a", "n": 9})
+        self.assertEqual(status_server.StatusStore(self.dir).latest("cam-a")["n"], 9)
+
+    def test_only_the_end_of_a_large_file_is_read(self):
+        store = status_server.StatusStore(self.dir)
+        for n in range(50):
+            store.add("cam-a", {**ASSIGNMENT_EXAMPLE, "deviceId": "cam-a", "n": n})
+        with unittest.mock.patch.object(status_server, "RESTORE_MAX_BYTES", 1000):
+            history = status_server.StatusStore(self.dir).history("cam-a", 100)
+        self.assertEqual(history[-1]["n"], 49)
+        self.assertLess(len(history), 10)
 
 
 class ControlWithoutBrokerTest(unittest.TestCase):

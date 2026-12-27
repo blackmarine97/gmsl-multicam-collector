@@ -169,7 +169,7 @@ curl -s -X POST http://localhost:8080/control -H 'Content-Type: application/json
 | 502 / 503 | Broker unreachable / server started without `--mqtt-host` |
 | 400 / 404 | Invalid body or several devices and no `deviceId` / no device has reported yet |
 
-With several collectors, name one: `?deviceId=` on `GET /status`, `"deviceId"` in the `POST /control` body. Name it too when the server has just restarted and no report has arrived yet.
+With several collectors, name one: `?deviceId=` on `GET /status`, `"deviceId"` in the `POST /control` body. A restarted server still knows the devices that reported in the last hour, from its data directory.
 
 The same commands can also go straight to the broker, without the server:
 
@@ -194,7 +194,7 @@ MQTT topics:
 
 | Topic | Direction | Content |
 |---|---|---|
-| `video/status` | collector → | Status document every 5 s (`mqtt.statusIntervalSec`), retained |
+| `video/status` | collector → | Status document every 5 s (`mqtt.statusIntervalSec`) and once more on a clean stop (`"state":"idle"`), retained. After a crash the last one stays; `online` then says `false` |
 | `video/control` | → collector | `start`, `stop` as a bare word, or any command as JSON; ack on `video/control/ack`. `POST /control` publishes here |
 | `gmsl/<deviceId>/cmd` | → collector | Command JSON for one device |
 | `gmsl/<deviceId>/cmd/ack` | collector → | Ack for each command |
@@ -292,9 +292,9 @@ scripts/run_tests.sh --sanitize
 | Suite | Count | Covers |
 |---|---|---|
 | C++ unit (`-L unit`) | 200 | Queue, buffer pool, histogram, sync algorithm (incl. an arrival-order-independence property test), sync window and `locked`, sync log files and sensor files split at the video's segment boundaries, channel supervisor, MP4 muxer, retention, saved-file list, pixel formats, device camera (fake device), file/webcam/network sources (fake device, manual trigger), asynchronous segment writer (ordering, error hand-off, close waits), CSV sensor replay, Prometheus format, segment scheduler, MQTT codec (byte-exact against the spec), command parsing & dispatch, controller input validation, sensors, x264 (SPS/PPS/IDR), channel recorder, recording dispatcher (sets over the skew limit), stage threads (exceptions reach the owner), status reporter (backoff), config & CLI (incl. the 20–30 s report interval) |
-| C++ integration (`-L integration`) | 43 | Full pipeline (skew, splitting and bitstream verified from files), channel recovery after a link failure, metrics endpoint, missing V4L2 devices, FSYNC vs free-run, margin under 2× jitter, HTTP reporting (in-process server; capture unaffected when the server is down), MQTT (fake broker over real TCP: command & ack, reconnect & resubscribe, keep-alive, remote control of a running pipeline, `video/status` and `video/control`), libcurl client, real ffmpeg (decoding, sample files through the whole pipeline with zero partial sets, a live UDP stream, an HLS playlist, an RTSP camera that drops its connection; skipped without ffmpeg), OpenCV device (colours and scaling of a decoded clip, missing camera) |
+| C++ integration (`-L integration`) | 44 | Full pipeline (skew, splitting and bitstream verified from files), channel recovery after a link failure, metrics endpoint, missing V4L2 devices, FSYNC vs free-run, margin under 2× jitter, HTTP reporting (in-process server; capture unaffected when the server is down), MQTT (fake broker over real TCP: command & ack, reconnect & resubscribe, keep-alive, remote control of a running pipeline, `video/status` and `video/control`), libcurl client, real ffmpeg (decoding, sample files through the whole pipeline with zero partial sets, a live UDP stream, an HLS playlist, an RTSP camera that drops its connection; skipped without ffmpeg), OpenCV device (colours and scaling of a decoded clip, missing camera) |
 | Python tools | 11 | `scripts/test_verify_tools.py`: `verify_sync.py`, `inspect_h264.py` and `align_sensors.py` give the right verdict on synthetic runs (a log without video, a 60 fps run, a half-written manifest row, a limit for a sensor without data) |
-| Python | 31 | Status server contract tests (`server/test_status_server.py`): `POST /status` (incl. the assignment's example as printed), `GET /status`, `POST /control` against an in-process MQTT broker that answers like the collector (ack matching, rejection, device offline, broker down), MQTT encoding |
+| Python | 35 | Status server contract tests (`server/test_status_server.py`): reports restored after a restart, `POST /status` (incl. the assignment's example as printed), `GET /status`, `POST /control` against an in-process MQTT broker that answers like the collector (ack matching, rejection, device offline, broker down), MQTT encoding |
 | Python smoke | 39 checks | Whole system with real processes (`scripts/smoke_test.py`): starts the status server and collector as separate processes and checks exit codes, output files, `verify_sync.py`, `inspect_h264.py`, reports received by the server, `run_summary.json`, rejection of invalid config, graceful shutdown on SIGINT, MP4 output, the storage limit, and restarts keeping earlier recordings |
 | Real broker | 29 checks, 38 with TLS | `scripts/test_real_broker.sh` against real Mosquitto: commands, events, `video/status` and `video/control`, broker restart, Last Will, and `GET /status` / `POST /control` from the status server through the broker to a running collector; a TLS build adds MQTT over TLS and HTTPS, including rejected certificates and tokens |
 
@@ -304,7 +304,7 @@ The smoke test can also be run on its own (defaults: 4ch, 1920×1080, 30 fps, 8 
 python3 scripts/smoke_test.py --bin build/src/gmsl_collector
 ```
 
-All 243 C++ tests pass in Release (with and without TLS), **AddressSanitizer + UBSan** and **ThreadSanitizer** builds, with zero sanitizer reports. The GCC 11 TSan false positive on `condition_variable::wait_for` and its workaround are described in [DEVLOG §6](docs/DEVLOG.md#6-threadsanitizer가-경고-450개를-냈다-도구-버그-확인과-우회).
+All 244 C++ tests pass in Release (with and without TLS), **AddressSanitizer + UBSan** and **ThreadSanitizer** builds, with zero sanitizer reports. The GCC 11 TSan false positive on `condition_variable::wait_for` and its workaround are described in [DEVLOG §6](docs/DEVLOG.md#6-threadsanitizer가-경고-450개를-냈다-도구-버그-확인과-우회).
 
 **Coverage**: the C++ tests execute **90.7 %** of the 4,346 lines in `src/` (measured without libcurl, so its client is not included; `main.cpp` runs only in the smoke test and is not counted).
 

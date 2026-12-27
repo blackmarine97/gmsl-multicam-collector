@@ -191,6 +191,32 @@ TEST(MqttControlIntegration, SilentBrokerIsDetectedWhilePublishing) {
     client.stop();
 }
 
+TEST(MqttControlIntegration, CommandsAreRefusedDuringShutdown) {
+    test::FakeMqttBroker broker;
+    mqtt::Client client(clientConfig(broker.port()));
+    CommandDispatcher dispatcher;
+    struct Count final : ICommandHandler {
+        explicit Count(std::atomic<int>& n) : calls(n) {}
+        CommandResult execute(const nlohmann::json&) override { return ++calls, CommandResult::success("done"); }
+        std::string description() const override { return ""; }
+        std::atomic<int>& calls;
+    };
+    std::atomic<int> calls{0};
+    dispatcher.registerHandler("start", std::make_unique<Count>(calls));
+    MqttControlChannel channel(client, dispatcher, "dev1");
+    channel.attach();
+    client.start();
+    ASSERT_TRUE(broker.waitForSubscription("video/control", 3s));
+
+    channel.refuseCommands();
+    EXPECT_TRUE(broker.publishToClient("video/control", "start"));
+    const auto ack = broker.waitForPublish("video/control/ack", 2s);
+    ASSERT_TRUE(ack) << "refused, not ignored";
+    EXPECT_EQ(nlohmann::json::parse(ack->payload)["ok"], false);
+    EXPECT_EQ(calls, 0);
+    client.stop();
+}
+
 /// The assignment's topics: status published on video/status, start/stop accepted on video/control.
 TEST(MqttControlIntegration, SharedTopicsCarryStatusAndStartStop) {
     test::FakeMqttBroker broker;
@@ -235,7 +261,14 @@ TEST(MqttControlIntegration, SharedTopicsCarryStatusAndStartStop) {
     EXPECT_EQ(send(R"({"command":"stop","deviceId":"rig3"})")["ok"], true);
     EXPECT_FALSE(app.control().isRecording());
     EXPECT_GE(app.status()["control"]["statusPublished"].get<int>(), 1);
+    EXPECT_EQ(send("start")["ok"], true);
     app.stop();
+
+    // What the broker retains after a clean stop: the last status says idle.
+    std::string lastState;
+    while (const auto m = broker.waitForPublish("video/status", 200ms))
+        lastState = nlohmann::json::parse(m->payload)["state"].get<std::string>();
+    EXPECT_EQ(lastState, "idle");
 }
 
 /// Full stack: broker -> MQTT -> dispatcher -> RecordingController -> pipeline.

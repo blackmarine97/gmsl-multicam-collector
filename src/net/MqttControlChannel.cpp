@@ -50,13 +50,19 @@ void MqttControlChannel::handle(const mqtt::PublishMessage& message) {
         result = CommandResult::failure(*error);
     } else {
         command = std::get<ControlCommand>(parsed);
-        result = dispatcher_.dispatch(command);
+        std::lock_guard lock(dispatchMutex_);
+        result = refusing_ ? CommandResult::failure("the collector is shutting down") : dispatcher_.dispatch(command);
     }
     if (!result.ok) rejected_.fetch_add(1);
 
     LOG_INFO("control", "command '" << command.name << "' id=" << command.requestId << " on " << message.topic << " -> "
                                     << (result.ok ? "ok" : "rejected") << ": " << result.message);
     client_.publish(shared ? shared_.control + "/ack" : ackTopic(deviceId_), toAckPayload(command, result));
+}
+
+void MqttControlChannel::refuseCommands() {
+    std::lock_guard lock(dispatchMutex_);
+    refusing_ = true;
 }
 
 void MqttControlChannel::announceOffline() {

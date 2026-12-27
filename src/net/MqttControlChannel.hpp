@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <mutex>
 #include <string>
 
 #include <nlohmann/json.hpp>
@@ -32,6 +33,9 @@ public:
 
     /// Registers topics and handlers on the client; call before client.start().
     void attach();
+    /// Rejects every later command, after the one being carried out (if any) is done.
+    /// The connection stays up, so the final status can still be published.
+    void refuseCommands();
     /// Publishes online=false; call before a graceful client.stop().
     void announceOffline();
     /// Best-effort QoS 0 notification on gmsl/<deviceId>/event (e.g. channel down).
@@ -56,6 +60,8 @@ private:
     const CommandDispatcher& dispatcher_;
     const std::string deviceId_;
     const SharedTopics shared_;
+    std::mutex dispatchMutex_;
+    bool refusing_{false};  // guarded by dispatchMutex_
     std::atomic<std::uint64_t> received_{0};
     std::atomic<std::uint64_t> rejected_{0};
     std::atomic<std::uint64_t> statusPublished_{0};

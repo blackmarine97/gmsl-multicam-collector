@@ -335,10 +335,7 @@ void Application::stop() {
     if (metrics_) metrics_->stop();
     if (supervisor_) supervisor_->stop();  // before the cameras, or stopping reads as a stall
     if (mqttStatus_) mqttStatus_->stop();
-    if (mqttClient_) {
-        controlChannel_->announceOffline();
-        mqttClient_->stop();  // no new commands during shutdown
-    }
+    if (controlChannel_) controlChannel_->refuseCommands();  // none may start a recording again
     // Producers first, then drain downstream in order -> no frame is lost in a queue.
     if (trigger_) trigger_->stop();
     for (auto& c : cameras_) c->stop();
@@ -349,6 +346,12 @@ void Application::stop() {
     if (sensorRecorder_) sensorRecorder_->stop();
     syncLogger_->flush();
     controller_->stopRecording();  // final status shows "idle"
+    if (mqttClient_) {
+        // The broker keeps the last status for new subscribers: it must not say "recording" for ever.
+        if (mqttStatus_) controlChannel_->publishStatus(aggregator_->collectStatus());
+        controlChannel_->announceOffline();
+        mqttClient_->stop();
+    }
     if (reporter_) reporter_->stop();
     writeRunSummary();
 }

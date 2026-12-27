@@ -250,7 +250,15 @@ python3 scripts/inspect_h264.py output
 
 ### Measured results (WSL2 Ubuntu 22.04, 12 cores, 4ch × 1920×1080 × 30 fps, 30 s)
 
-The raw output is in `samples/fsync_run/`.
+The complete recording is in `samples/fsync_run/`, so the result can be checked without building anything:
+
+```bash
+python3 scripts/verify_sync.py samples/fsync_run
+```
+
+```bash
+python3 scripts/inspect_h264.py samples/fsync_run
+```
 
 ```
   sets: 901   complete: 899   partial: 2        (partial 2 = simulated link loss, 0.05%)
@@ -325,8 +333,8 @@ All tests run with `ctest` alone — no external broker or server. The MQTT inte
 | Path | Contents |
 |---|---|
 | `input/` | **Inputs** for `config/file_input.json`: four 10 s 640×360 clips (`ch0.mp4`…`ch3.mp4`, each with a moving bar that advances one step per frame) and sensor logs (`temperature.csv`, `humidity.csv` 1 Hz × 120 s; `acceleration.csv` 100 Hz × 20 s with two bumps). Rebuilt by `scripts/make_sample_inputs.py` |
-| `fsync_run/` | Raw output of the measurement above, recorded when the sync log was still one file per run: `sync_log.csv` (901 sets), `segments.csv`, first ch0 segment (`.h264` + `.frames.csv`), sensor CSVs, `run_summary.json`, verification results |
-| `freerun_run/` | Control experiment output (verification FAILS) |
+| `fsync_run/` | The complete 30 s recording measured above (4 channels × 3 segments, 1920×1080, 7 MB): video with `.frames.csv`, sync logs, sensor CSVs, `segments.csv`, `run_summary.json`, and the output of the verification tools, which pass on it |
+| `freerun_run/` | Control experiment: sync log and verification result without the video, recorded when the log was still one file per run (verification FAILS, as intended) |
 | `recovery_run/` | 1080p run where ch1 loses its link for 2 s: events, summary, verification |
 | `mosaic_frame.png` | One frame of `scripts/preview_mosaic.py` |
 | `status_report.json` | One `DeviceStatus` document actually received by the server (input to the Python contract tests) |

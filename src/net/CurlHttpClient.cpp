@@ -12,7 +12,9 @@ namespace gmsl {
 #ifdef GMSL_HAS_CURL
 namespace {
 std::size_t appendBody(char* data, std::size_t size, std::size_t count, void* target) {
-    static_cast<std::string*>(target)->append(data, size * count);
+    auto& body = *static_cast<std::string*>(target);
+    if (body.size() + size * count > kMaxHttpResponseBytes) return 0;  // curl gives up on the transfer
+    body.append(data, size * count);
     return size * count;
 }
 

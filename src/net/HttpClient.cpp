@@ -25,6 +25,7 @@ HttpLibClient::HttpLibClient(const std::string& baseUrl, std::chrono::millisecon
     impl_->client.set_read_timeout(secs, usecs);
     impl_->client.set_write_timeout(secs, usecs);
     impl_->client.set_keep_alive(true);
+    impl_->client.set_payload_max_length(kMaxHttpResponseBytes);
 }
 
 HttpLibClient::~HttpLibClient() = default;

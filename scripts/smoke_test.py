@@ -230,13 +230,24 @@ def main() -> int:
             proc.wait(timeout=10)
         saved = [sum(fragment_samples(p.read_bytes())) for p in parts]
         checks.check("killed mp4 run keeps the frames recorded so far", len(saved) == 4 and min(saved) >= 60, f"frames {saved}")
+        rows = {f.name.split("_seg")[0]: f.read_text().count("\n") - 1 for f in killed.glob("run_*/s*/*.csv")}
+        checks.check("killed run keeps its sensor and sync log rows",
+                     len(rows) == 4 and min(rows.values()) >= 1 and rows.get("sync_log", 0) >= 60, f"rows {rows}")
         decoded = [decoded_frames(p) for p in parts]
         checks.check("ffmpeg plays the unfinished mp4 files", None in decoded or decoded == saved and len(saved) == 4,
                      "skipped: no ffmpeg" if None in decoded else f"frames {decoded}")
 
+        # What else may be in the output directory: another program's file, and the lost+found of a disk.
+        foreign, locked = killed / "downloads" / "movie.mkv.part", killed / "lost+found"
+        foreign.parent.mkdir()
+        foreign.write_text("partial")
+        locked.mkdir(mode=0)
         p = subprocess.run([str(args.bin), "--output", str(killed), "--resolution", "640x360", "--duration", "1", "--no-mqtt",
                             "--no-status", "--log-level", "warn"], capture_output=True, text=True, timeout=60)
         checks.check("restarting keeps the unfinished files", p.returncode == 0 and len(parts) == 4 and all(f.exists() for f in parts))
+
+        checks.check("starting leaves other programs' files alone", p.returncode == 0 and foreign.exists(), p.stderr[-120:])
+        locked.chmod(0o700)
 
         print("\n[9] storage limit")
         limited = work / "limited"

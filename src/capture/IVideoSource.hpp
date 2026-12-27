@@ -28,6 +28,9 @@ public:
     /// True when the attempt succeeded and frames should resume; called repeatedly
     /// with backoff by ChannelSupervisor while the channel is down.
     virtual bool reconnect() = 0;
+    /// Makes a reconnect() in progress, and later ones, answer false soon instead of waiting
+    /// for the device: the program is stopping. Only for sources whose reconnect() can wait.
+    virtual void cancelReconnect() {}
     virtual CameraStats stats() const = 0;
     /// True once the input has ended on purpose (a file played to its end without
     /// loop). The supervisor then stops treating the silence as an outage.

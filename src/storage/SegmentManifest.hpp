@@ -38,14 +38,22 @@ public:
     /// Register every handler before recording starts.
     void onAppend(std::function<void(const SegmentEntry&)> handler) { onAppend_.push_back(std::move(handler)); }
 
+    /// A segment that failed and stays as `entry.file` (.part). It gets no row; the
+    /// handlers only learn that it takes space.
+    void reportIncomplete(const SegmentEntry& entry) { run(onIncomplete_, entry); }
+    void onIncomplete(std::function<void(const SegmentEntry&)> handler) { onIncomplete_.push_back(std::move(handler)); }
+
 private:
+    using Handlers = std::vector<std::function<void(const SegmentEntry&)>>;
+    static void run(const Handlers& handlers, const SegmentEntry& entry);
     void writePending();  // under mutex_
 
     std::mutex mutex_;
     std::ofstream out_;
     std::string pending_;        // rows not yet on disk
     bool afterFailure_{false};   // the last write failed and may have left half a row
-    std::vector<std::function<void(const SegmentEntry&)>> onAppend_;
+    Handlers onAppend_;
+    Handlers onIncomplete_;
 };
 
 }  // namespace gmsl

@@ -45,6 +45,8 @@ void ChannelSupervisor::stop() {
         running_ = false;
     }
     cv_.notify_all();
+    // The thread may be inside a reconnect(), one channel after the other.
+    for (const auto& ch : channels_) ch.camera->cancelReconnect();
     if (thread_.joinable()) thread_.join();
 }
 

@@ -102,3 +102,25 @@ TEST(RecordingDispatcher, DropsOutOfSpecSetsOnEveryChannelWhenAsked) {
     EXPECT_EQ(skipped, 2u);
     EXPECT_EQ(w.segments, (std::vector<std::uint64_t>{0, 1})) << "split on time, also at a skipped set";
 }
+
+/// Regression: a stop and a start between two sets were both acknowledged, but the video went
+/// on in the same segment while the sensors moved to the next one.
+TEST(RecordingDispatcher, StopAndStartBetweenTwoSetsSplitTheRecording) {
+    Written ch0;
+    ChannelRecorder r0(0, std::make_unique<StubEncoder>(), EncoderSettings{}, std::make_unique<StubWriter>(ch0), 8);
+    SegmentScheduler scheduler(100 * kPeriod);
+    SegmentTimeline timeline;
+    RecordingDispatcher dispatcher({&r0}, scheduler, &timeline);
+    r0.start();
+    dispatcher.setRecording(true);  // already on: nothing to end
+    dispatcher.onSyncedSet(makeSet(0, kPeriod, 0));
+    dispatcher.setRecording(false);
+    const auto next = timeline.nextIndex();  // where the sensors go on
+    dispatcher.setRecording(true);
+    dispatcher.onSyncedSet(makeSet(1, 2 * kPeriod, 0));
+    EXPECT_EQ(dispatcher.segment(), next);
+    dispatcher.onSyncedSet(makeSet(2, 3 * kPeriod, 0));
+    r0.stop();
+    EXPECT_EQ(ch0.segments, (std::vector<std::uint64_t>{0, 1}));
+    EXPECT_EQ(ch0.sets, (std::vector<std::uint64_t>{0, 1, 2}));
+}

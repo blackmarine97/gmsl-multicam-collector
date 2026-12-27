@@ -90,6 +90,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "500":
+          description: The report could not be written to disk
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "503":
           description: The device is new and the server already keeps as many devices as it can
           content:
@@ -219,6 +225,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "500":
+          description: The report could not be written to disk
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "503":
           description: The device is new and the server already keeps as many devices as it can
           content:
@@ -304,7 +316,7 @@ components:
       description: |
         400 invalid body or ambiguous device, 401 token, 404 no device has reported,
         409 deviceId in body differs from the path, 502 broker unreachable,
-        503 server started without --mqtt-host, 504 no ack from the device in time
+        503 server started without --mqtt-host or too many commands waiting for an ack, 504 no ack from the device in time
       content:
         application/json:
           schema:

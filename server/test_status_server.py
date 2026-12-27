@@ -377,6 +377,24 @@ class ControlTest(unittest.TestCase):
         self.assertEqual(code, 504)
         self.assertIn("no ack", body["error"])
 
+    def test_waiting_commands_are_limited(self):
+        with unittest.mock.patch.object(status_server, "MAX_CONTROLS", 2):
+            server, base = start_server(mqtt=MqttSettings("127.0.0.1", self.broker.port, timeout_sec=1.0))
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        report(base, "cam-a")
+        self.broker.online = False
+        codes = []
+        threads = [threading.Thread(target=lambda: codes.append(http(base, "POST", "/control", {"command": "stop"})[0]))
+                   for _ in range(6)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(sorted(codes), [503] * 4 + [504] * 2)
+        self.broker.online = True
+        self.assertEqual(http(base, "POST", "/control", {"command": "stop"})[0], 200, "their places are free again")
+
     def test_invalid_requests(self):
         self.assertEqual(http(self.base, "POST", "/control", {"params": {}})[0], 400)
         self.assertEqual(http(self.base, "POST", "/control", {"command": "stop", "params": [1]})[0], 400)
@@ -430,6 +448,42 @@ class RestoreTest(unittest.TestCase):
             history = status_server.StatusStore(self.dir).history("cam-a", 100)
         self.assertEqual(history[-1]["n"], 49)
         self.assertLess(len(history), 10)
+
+
+class StorageFailureTest(unittest.TestCase):
+    def test_a_report_that_cannot_be_stored_is_answered_with_500(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server = status_server.make_server("127.0.0.1", 0, Path(tmp), quiet=True)
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            base = f"http://127.0.0.1:{server.server_address[1]}"
+            (Path(tmp) / "cam.jsonl").mkdir()  # in the way: opening the file fails
+            code, body = http(base, "POST", "/status", {**SAMPLE, "deviceId": "cam"})
+            self.assertEqual(code, 500)
+            self.assertIn("cannot store", body["error"])
+            self.assertEqual(http(base, "GET", "/status")[0], 200, "still the latest one in memory")
+            (Path(tmp) / "cam.jsonl").rmdir()
+            self.assertEqual(http(base, "POST", "/status", {**SAMPLE, "deviceId": "cam"})[0], 201)
+
+    @unittest.skipUnless(os.path.exists("/dev/full"), "needs Linux")
+    def test_a_full_disk_leaves_no_half_line(self):
+        import resource
+        import signal
+        with tempfile.TemporaryDirectory() as tmp:
+            store = status_server.StatusStore(Path(tmp))
+            store.add("cam", {**SAMPLE, "n": 1})
+            size = (Path(tmp) / "cam.jsonl").stat().st_size
+            limits, handler = resource.getrlimit(resource.RLIMIT_FSIZE), signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            try:
+                resource.setrlimit(resource.RLIMIT_FSIZE, (size + 10, limits[1]))
+                with self.assertRaises(OSError):
+                    store.add("cam", {**SAMPLE, "n": 2})
+            finally:
+                resource.setrlimit(resource.RLIMIT_FSIZE, limits)
+                signal.signal(signal.SIGXFSZ, handler)
+            store.add("cam", {**SAMPLE, "n": 3})
+            self.assertEqual([r["n"] for r in status_server.StatusStore(Path(tmp)).history("cam", 9)], [1, 3])
 
 
 class LimitsTest(unittest.TestCase):
@@ -499,6 +553,20 @@ class LimitsTest(unittest.TestCase):
         while s.recv(1000):
             pass
         return b""
+
+    def test_clients_that_do_not_read_their_answer_make_room(self):
+        self.limit(MAX_CONNECTIONS=3, SLOW_REPLY_SEC=0.2)
+        server, base = self.serve()
+        for _ in range(40):
+            http(base, "POST", "/status", {**SAMPLE, "deviceId": "cam", "pad": "x" * 200_000})
+        for _ in range(3):
+            s = socket.socket()
+            self.addCleanup(s.close)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+            s.connect(server.server_address)
+            s.sendall(b"GET /api/v1/devices/cam/status/history?limit=1000 HTTP/1.1\r\nHost: x\r\n\r\n")
+        time.sleep(0.5)
+        self.assertEqual(http(base, "GET", "/health")[0], 200)
 
     @unittest.skipUnless(shutil.which("openssl"), "needs openssl")
     def test_stalled_tls_handshake_does_not_block_others(self):

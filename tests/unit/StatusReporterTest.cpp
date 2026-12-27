@@ -76,7 +76,9 @@ TEST(StatusReporter, FirstReportDoesNotWaitForAWholeInterval) {
     FakeHttp http;
     StatusReporter r(provider, http, "/s", 20s);
     r.start();
-    std::this_thread::sleep_for(StatusReporter::kFirstReportDelay + 500ms);
+    // Waits for it instead of looking once: a paused machine can wake both threads at the same time.
+    for (int i = 0; i < 500 && http.count() == 0; ++i) std::this_thread::sleep_for(10ms);
+    std::this_thread::sleep_for(300ms);
     EXPECT_EQ(http.count(), 1u) << "one early report, then the normal interval";
     r.stop();
 }

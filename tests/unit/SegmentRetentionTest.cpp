@@ -4,6 +4,8 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -214,4 +216,52 @@ TEST(SegmentRetention, PreviousRunManifestCannotPointOutsideItsRun) {
     SegmentRetention r(f.root / "now", {1, 0});
     r.addPreviousRun(f.root / "run");
     EXPECT_EQ(r.stats().retainedBytes, 0u);
+}
+
+/// Regression: limits were checked only when a segment closed. On a full disk every segment
+/// fails and none closes, so nothing was deleted and recording never came back.
+TEST(SegmentRetention, EnforceMakesRoomWithoutASegmentClosing) {
+    Fixture f("gmsl_retention_enforce");
+    std::uint64_t freeBytes = 1000;
+    SegmentRetention r(f.root, {0, 500}, [&](const fs::path&) { return freeBytes; });
+    for (std::uint64_t i = 0; i < 3; ++i) r.onSegmentClosed(f.segment(0, i, 400));
+    r.enforce();
+    EXPECT_EQ(r.stats().segmentsDeleted, 0u);
+    freeBytes = 0;  // another program filled the disk
+    r.enforce();
+    EXPECT_FALSE(f.exists("ch0/ch0_seg0.h264"));
+    EXPECT_FALSE(f.exists("ch0/ch0_seg1.h264"));
+    EXPECT_TRUE(f.exists("ch0/ch0_seg2.h264")) << "the newest stays";
+    std::ifstream log(f.root / "deleted_segments.csv");
+    const std::string text((std::istreambuf_iterator<char>(log)), {});
+    EXPECT_EQ(text, "file,index,bytes\nch0/ch0_seg0.h264,0,400\nch0/ch0_seg1.h264,1,400\n");
+}
+
+/// Regression: startup deleted every small .part file at any depth of the output
+/// directory, e.g. another program's download.
+TEST(SegmentRetention, OtherProgramsPartFilesStay) {
+    Fixture f("gmsl_retention_foreign");
+    const std::vector<std::string> foreign{"downloads/movie.mkv.part", "ch0/notes.part", "channel/ch0_seg1.h264.part",
+                                           "ch0/deeper/ch0_seg1.h264.part"};
+    for (const auto& name : foreign) {
+        fs::create_directories((f.root / name).parent_path());
+        std::ofstream(f.root / name) << "x";
+    }
+    EXPECT_EQ(SegmentRetention::removeEmptyParts(f.root), 0u);
+    SegmentRetention r(f.root / "new", {1, 0});
+    r.addPreviousRun(f.root);
+    EXPECT_EQ(r.stats().retainedBytes, 0u);
+    for (const auto& name : foreign) EXPECT_TRUE(f.exists(name)) << name;
+}
+
+/// Regression: a folder without read permission (lost+found on a disk of its own) ended
+/// the program at startup.
+TEST(SegmentRetention, AnUnreadableFolderIsSkipped) {
+    Fixture f("gmsl_retention_unreadable");
+    fs::create_directories(f.root / "ch0");
+    fs::create_directories(f.root / "ch1");
+    std::ofstream(f.root / "ch1/ch1_seg000000.h264.part") << "x";
+    fs::permissions(f.root / "ch0", fs::perms::none);
+    EXPECT_NO_THROW(EXPECT_EQ(SegmentRetention::removeEmptyParts(f.root), 1u));
+    fs::permissions(f.root / "ch0", fs::perms::owner_all);
 }

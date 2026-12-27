@@ -12,8 +12,14 @@
 #
 # Nothing here asks for a password, so the ports are open to this machine only.
 # BIND_ADDRESS=0.0.0.0 opens them to the network: set up TLS and tokens first (README section 8).
+# Docker keeps container logs without limit unless told otherwise: here 30 MB per service.
+x-logging: &logging
+  driver: json-file
+  options: { max-size: 10m, max-file: "3" }
+
 services:
   mosquitto:
+    logging: *logging
     image: eclipse-mosquitto:2.0.18
     ports: ["${BIND_ADDRESS:-127.0.0.1}:1883:1883"]
     volumes:
@@ -25,6 +31,7 @@ services:
       retries: 3
 
   status-server:
+    logging: *logging
     build: ./server
     ports: ["${BIND_ADDRESS:-127.0.0.1}:8080:8080"]
     environment:
@@ -36,6 +43,7 @@ services:
       - status-data:/data
 
   swagger-ui:
+    logging: *logging
     image: swaggerapi/swagger-ui:v5.17.14
     ports: ["${BIND_ADDRESS:-127.0.0.1}:8081:8080"]
     environment:
@@ -44,6 +52,7 @@ services:
       - ./server/openapi.yaml:/spec/openapi.yaml:ro
 
   status-mock:
+    logging: *logging
     profiles: [mock]
     image: stoplight/prism:5.8.1
     command: mock -h 0.0.0.0 /spec/openapi.yaml
@@ -52,6 +61,7 @@ services:
       - ./server/openapi.yaml:/spec/openapi.yaml:ro
 
   collector:
+    logging: *logging
     build: .
     # The bind mount below keeps the host's ownership, which the image's own
     # user (uid 10001) could not write to. Create the directory first:
@@ -66,6 +76,7 @@ services:
     stop_grace_period: 15s
 
   prometheus:
+    logging: *logging
     profiles: [monitoring]
     image: prom/prometheus:v2.53.0
     ports: ["${BIND_ADDRESS:-127.0.0.1}:9090:9090"]
@@ -73,6 +84,7 @@ services:
       - ./docker/prometheus.yml:/etc/prometheus/prometheus.yml:ro
 
   grafana:
+    logging: *logging
     profiles: [monitoring]
     image: grafana/grafana:11.1.0
     ports: ["${BIND_ADDRESS:-127.0.0.1}:3000:3000"]

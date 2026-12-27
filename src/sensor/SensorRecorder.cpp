@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <iomanip>
-#include <system_error>
+#include <sstream>
 #include <utility>
 
 #include "core/Logger.hpp"
@@ -59,7 +59,7 @@ void SensorRecorder::run() {
             LOG_ERROR("sensor", "write failed: " << e.what());
         }
     }
-    files_.clear();  // closes and flushes all files
+    files_.clear();
 }
 
 void SensorRecorder::startRecordingFrom(std::uint64_t minIndex) {
@@ -90,25 +90,26 @@ void SensorRecorder::write(const SensorSample& sample) {
     OpenFile& file = files_[desc.id];
     // Samples of one sensor come in time order, so the index only grows. Should the
     // timeline ever answer an older one, stay in the current file.
-    if (!file.out.is_open() || index > file.index) {
-        file.out.close();
+    if (!file.out.isOpen() || index > file.index) {
         file.index = index;
         char name[128];
         std::snprintf(name, sizeof(name), "%s_seg%06llu.csv", desc.id.c_str(), static_cast<unsigned long long>(index));
-        const auto path = root_ / "sensors" / name;
-        std::error_code ec;
-        const bool fresh = !std::filesystem::exists(path, ec) || std::filesystem::file_size(path, ec) == 0;
-        file.out.open(path, std::ios::app);  // a segment may be reopened, e.g. no video between stop and start
-        if (fresh) {
-            file.out << "timestamp_ns";
-            for (const auto& field : desc.fields) file.out << ',' << field << '_' << desc.unit;
-            file.out << '\n';
-        }
+        std::string header = "timestamp_ns";
+        for (const auto& field : desc.fields) header += ',' + field + '_' + desc.unit;
+        // Appends: a segment may be reopened, e.g. no video between stop and start.
+        file.out.open(root_ / "sensors" / name, header + '\n');
     }
-    file.out << sample.timestampNs << std::fixed << std::setprecision(4);
-    for (double v : sample.values) file.out << ',' << v;
-    file.out << '\n';
-    written_.fetch_add(1);
+    std::ostringstream row;
+    row << sample.timestampNs << std::fixed << std::setprecision(4);
+    for (double v : sample.values) row << ',' << v;
+    row << '\n';
+    if (file.out.append(row.str())) {
+        written_.fetch_add(1);
+        return;
+    }
+    const auto count = writeErrors_.fetch_add(1) + 1;
+    if (count <= 3 || count % 1000 == 0)
+        LOG_ERROR("sensor", "cannot write " << desc.id << " (error #" << count << ", disk full?)");
 }
 
 void SensorSnapshotCache::onSample(const SensorSample& sample) {

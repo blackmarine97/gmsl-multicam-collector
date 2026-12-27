@@ -9,7 +9,9 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <vector>
 
+#include "core/CsvFile.hpp"
 #include "storage/H264SegmentFileWriter.hpp"
 #include "storage/SegmentManifest.hpp"
 
@@ -101,6 +103,8 @@ TEST_F(DiskFullTest, ManifestHandlerExceptionDoesNotStopLaterHandlers) {
 /// listed in segments.csv as complete.
 TEST_F(DiskFullTest, SegmentWithAFailedWriteIsNeitherRenamedNorListed) {
     auto manifest = std::make_shared<SegmentManifest>(dir / "segments.csv");
+    std::vector<SegmentEntry> incomplete;
+    manifest->onIncomplete([&](const SegmentEntry& e) { incomplete.push_back(e); });
     H264SegmentFileWriter writer(dir, manifest);
     writer.open(SegmentInfo{0, 0, 0, 64, 64});
     writer.write(packet(1000), FrameRecord{0, 0, 0});
@@ -112,6 +116,9 @@ TEST_F(DiskFullTest, SegmentWithAFailedWriteIsNeitherRenamedNorListed) {
     }
     EXPECT_FALSE(fs::exists(dir / "ch0/ch0_seg000000.h264"));
     EXPECT_TRUE(fs::exists(dir / "ch0/ch0_seg000000.h264.part")) << "frames before the failure kept for recovery";
+    ASSERT_EQ(incomplete.size(), 1u) << "retention has to know about the space it takes";
+    EXPECT_EQ(incomplete[0].file, "ch0/ch0_seg000000.h264.part");
+    EXPECT_EQ(incomplete[0].bytes, fs::file_size(dir / incomplete[0].file));
     EXPECT_EQ(lines(dir / "segments.csv"), 1) << "header only";
 
     // Space is back: the next segment is complete and listed.
@@ -135,4 +142,31 @@ TEST_F(DiskFullTest, SegmentWithoutAnyFrameLeavesNoFiles) {
     }
     EXPECT_TRUE(fs::is_empty(dir / "ch0")) << "no stub per attempt while the disk is full";
     EXPECT_EQ(lines(dir / "segments.csv"), 1);
+}
+
+TEST_F(DiskFullTest, CsvRowThatDoesNotFitIsTakenBackAndTheNextOneIsWhole) {
+    const auto text = [&] {
+        std::ifstream in(dir / "a.csv");
+        return std::string((std::istreambuf_iterator<char>(in)), {});
+    };
+    CsvFile csv;
+    EXPECT_FALSE(csv.append("1,2\n")) << "not open";
+    csv.open(dir / "a.csv", "x,y\n");
+    {
+        FileSizeLimit full(6);  // the header and half a row
+        EXPECT_FALSE(csv.append("1,2\n"));
+        EXPECT_EQ(text(), "");
+    }
+    EXPECT_TRUE(csv.append("3,4\n"));
+    EXPECT_EQ(text(), "x,y\n3,4\n") << "on disk without close()";
+    {
+        FileSizeLimit full(10);
+        EXPECT_FALSE(csv.append("5,6\n"));
+        EXPECT_FALSE(csv.append("7,8\n"));
+    }
+    EXPECT_TRUE(csv.append("9,0\n"));
+    csv.close();
+    csv.open(dir / "a.csv", "x,y\n");  // again: continues, no second header
+    EXPECT_TRUE(csv.append("1,1\n"));
+    EXPECT_EQ(text(), "x,y\n3,4\n9,0\n1,1\n");
 }

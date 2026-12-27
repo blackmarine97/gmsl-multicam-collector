@@ -48,6 +48,7 @@ public:
     /// capture thread through a promise, so the device is never reopened
     /// underneath a read.
     bool reconnect() override;
+    void cancelReconnect() override { cancelled_.store(true); }
     CameraStats stats() const override;
     /// Without loop: true once the file has been played to its end.
     bool finished() const override { return ended_.load(); }
@@ -72,6 +73,7 @@ private:
 
     std::atomic<double> fps_;
     std::atomic<bool> running_{false};
+    std::atomic<bool> cancelled_{false};
     std::atomic<bool> ended_{false};  // loop off and the file has been played to its end
     std::thread thread_;
 

@@ -30,6 +30,11 @@ RunDirectory::RunDirectory(fs::path base, std::string timestamp)
         }
         LOG_WARN("storage", "file system does not support locking " << lockFile.string());
     }
+    std::error_code ec;
+    for (const auto& item : fs::directory_iterator(base_))
+        if (item.is_directory(ec) && item.path().filename().string().rfind("run_", 0) == 0)
+            previous_.push_back(item.path());
+    std::sort(previous_.begin(), previous_.end());
 }
 
 RunDirectory::~RunDirectory() {
@@ -37,11 +42,6 @@ RunDirectory::~RunDirectory() {
 }
 
 void RunDirectory::create() {
-    for (const auto& item : fs::directory_iterator(base_))
-        if (item.is_directory() && item.path().filename().string().rfind("run_", 0) == 0)
-            previous_.push_back(item.path());
-    std::sort(previous_.begin(), previous_.end());
-
     for (int n = 1; n < 100; ++n) {
         std::string name = "run_" + timestamp_;
         if (n > 1) {

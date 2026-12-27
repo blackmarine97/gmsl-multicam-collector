@@ -1,10 +1,15 @@
 #pragma once
 
 #include <chrono>
+#include <cstddef>
 #include <memory>
 #include <string>
 
 namespace gmsl {
+
+/// A longer reply counts as a failed request: the status server's are a few hundred bytes,
+/// and an endless one must not use up the memory of the recorder.
+inline constexpr std::size_t kMaxHttpResponseBytes = 1 << 20;
 
 struct HttpResponse {
     int status{0};  // 0 = transport error (no HTTP response at all)

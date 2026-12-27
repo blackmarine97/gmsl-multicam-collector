@@ -1,13 +1,20 @@
 #include <gtest/gtest.h>
 
+#include <arpa/inet.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
 #include <filesystem>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 #include <httplib.h>
 
 #include "app/Application.hpp"
 #include "net/CurlHttpClient.hpp"
+#include "net/MetricsServer.hpp"
 
 using namespace gmsl;
 using namespace std::chrono_literals;
@@ -50,6 +57,43 @@ TEST(Metrics, EndpointServesLiveValues) {
     ASSERT_TRUE(health);
     EXPECT_EQ(health->status, 200);
     app.stop();
+}
+
+/// Regression: every connection was kept, so silent clients could use up the process's file
+/// descriptors and the recorder could not open its next segment.
+TEST(Metrics, SilentConnectionsAreLimited) {
+    struct Provider final : IStatusProvider {
+        nlohmann::json collectStatus() override { return nlohmann::json::object(); }
+    } provider;
+    MetricsServer server(provider, "127.0.0.1", 0);
+    server.start();
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(static_cast<std::uint16_t>(server.port()));
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    std::vector<pollfd> clients;
+    for (int i = 0; i < 100; ++i) {
+        const int fd = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        ASSERT_EQ(::connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)), 0);
+        clients.push_back({fd, POLLIN, 0});
+    }
+    std::this_thread::sleep_for(500ms);
+    ::poll(clients.data(), clients.size(), 0);
+    int closed = 0;
+    for (const auto& c : clients) closed += c.revents != 0;
+    EXPECT_GE(closed, 75) << "4 served, 16 waiting, the rest turned away";
+    for (const auto& c : clients) ::close(c.fd);
+
+    httplib::Client client("127.0.0.1", server.port());
+    httplib::Result health;
+    for (int i = 0; i < 50 && !health; ++i) {
+        health = client.Get("/healthz");
+        if (!health) std::this_thread::sleep_for(100ms);
+    }
+    ASSERT_TRUE(health) << "served again once they are gone";
+    const auto stopping = std::chrono::steady_clock::now();
+    server.stop();
+    EXPECT_LT(std::chrono::steady_clock::now() - stopping, 3s);
 }
 
 TEST(Metrics, PortConflictFailsAtStartup) {

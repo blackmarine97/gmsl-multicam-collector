@@ -61,6 +61,9 @@ struct SubscribeRequest {
 };
 
 constexpr std::size_t kMaxRemainingLength = 268'435'455;
+/// Most of an incoming packet that is ever held in memory. Well above the largest
+/// command (64 KB), so a longer message still arrives as too long, not as a valid one.
+constexpr std::size_t kMaxIncomingBytes = 256 * 1024;
 
 void appendRemainingLength(Bytes& out, std::size_t length);
 
@@ -82,6 +85,9 @@ SubscribeRequest decodeSubscribe(const Packet& packet);
 std::vector<std::uint8_t> decodeSubAck(const Packet& packet, std::uint16_t& packetId);
 
 /// Incremental framer: feed arbitrary TCP chunks, pull complete packets.
+/// A PUBLISH over kMaxIncomingBytes is cut to that size and the rest is dropped as it
+/// arrives: anyone who may publish could otherwise make this process buffer 256 MB.
+/// The session goes on, since dropping it would only make a retained message come again.
 class PacketParser {
 public:
     void feed(const std::uint8_t* data, std::size_t size);
@@ -91,6 +97,7 @@ public:
 
 private:
     Bytes buffer_;
+    std::size_t skip_{0};  // bytes of a cut packet still to come
 };
 
 /// MQTT topic filter matching with '+' and '#' wildcards.

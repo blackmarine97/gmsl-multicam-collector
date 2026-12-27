@@ -19,6 +19,7 @@ import json
 import os
 import re
 import ssl
+import sys
 import threading
 from collections import deque
 from datetime import datetime, timezone
@@ -46,7 +47,14 @@ MAX_BODY_BYTES = 1 << 20
 # After a restart only devices that reported this recently come back. Restoring every device ever
 # seen would make POST /control without a deviceId ambiguous.
 RESTORE_MAX_AGE_SEC = 3600
-RESTORE_MAX_BYTES = 4 << 20  # read from the end of each file, which grows without limit
+RESTORE_MAX_BYTES = 4 << 20  # read from the end of each file
+# A device's file is renamed to .jsonl.1 at this size, replacing the one before, so a device
+# takes at most twice this. The device count is limited as well: each name gets its own file.
+MAX_FILE_BYTES = 16 << 20
+MAX_DEVICES = 100
+# Longer than the 20-30 s between the reports a collector sends over one connection.
+REQUEST_TIMEOUT_SEC = 60
+MAX_CONNECTIONS = 100
 SPEC_PATH = Path(__file__).with_name("openapi.yaml")
 
 
@@ -88,9 +96,13 @@ def validate_control(body: object) -> str | None:
     if "params" in body and not isinstance(body["params"], dict):
         return "'params' must be an object"
     device = body.get("deviceId")
-    if device is not None and (not isinstance(device, str) or not DEVICE_ID_RE.match(device)):
+    if device is not None and (not isinstance(device, str) or not DEVICE_ID_RE.fullmatch(device)):
         return "deviceId must be 1-64 characters of A-Z a-z 0-9 . _ -"
     return None
+
+
+class TooManyDevices(Exception):
+    pass
 
 
 class StatusStore:
@@ -141,6 +153,8 @@ class StatusStore:
     def add(self, device_id: str, status: dict) -> str:
         received = utc_now()
         with self._lock:
+            if device_id not in self._meta and len(self._meta) >= MAX_DEVICES:
+                raise TooManyDevices(f"already keeping reports of {MAX_DEVICES} devices")
             self._history.setdefault(device_id, deque(maxlen=self._max)).append(status)
             meta = self._meta.setdefault(device_id, {"deviceId": device_id, "reports": 0})
             meta["lastSeen"] = received
@@ -148,8 +162,15 @@ class StatusStore:
                 meta["state"] = status["state"]
             meta["reports"] += 1
             if self._data_dir:
-                with open(self._data_dir / f"{device_id}.jsonl", "a", encoding="utf-8") as f:
+                path = self._data_dir / f"{device_id}.jsonl"
+                with open(path, "a", encoding="utf-8") as f:
                     f.write(json.dumps({"receivedAt": received, "status": status}) + "\n")
+                    full = f.tell() >= MAX_FILE_BYTES
+                if full:
+                    # The report just written starts the new file, so a restart finds it.
+                    os.replace(path, path.with_name(path.name + ".1"))
+                    with open(path, "w", encoding="utf-8") as f:
+                        f.write(json.dumps({"receivedAt": received, "status": status}) + "\n")
         return received
 
     def latest(self, device_id: str) -> dict | None:
@@ -171,6 +192,7 @@ def make_handler(store: StatusStore, quiet: bool, auth_token: str | None, mqtt: 
     class Handler(BaseHTTPRequestHandler):
         server_version = "gmsl-status/1.0"
         protocol_version = "HTTP/1.1"  # keep-alive, matches the C++ client
+        timeout = REQUEST_TIMEOUT_SEC  # a silent client must not hold its thread for ever
 
         def log_message(self, fmt, *args):  # noqa: N802 (stdlib name)
             if not quiet:
@@ -285,7 +307,10 @@ def make_handler(store: StatusStore, quiet: bool, auth_token: str | None, mqtt: 
             device_id = body.setdefault("deviceId", path_device or UNNAMED_DEVICE)
             if path_device and device_id != path_device:
                 return self._error(409, "deviceId in body does not match URL")
-            received = store.add(device_id, body)
+            try:
+                received = store.add(device_id, body)
+            except TooManyDevices as e:
+                return self._error(503, str(e))
             return self._send(HTTPStatus.CREATED, {"accepted": True, "receivedAt": received})
 
         def _post_control(self, path_device: str | None):
@@ -316,20 +341,54 @@ def make_handler(store: StatusStore, quiet: bool, auth_token: str | None, mqtt: 
     return Handler
 
 
+class StatusHTTPServer(ThreadingHTTPServer):
+    """One thread per connection, but no more than MAX_CONNECTIONS of them."""
+
+    def __init__(self, *args) -> None:
+        self._slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        super().__init__(*args)
+
+    def process_request(self, request, client_address) -> None:
+        if not self._slots.acquire(blocking=False):
+            self.shutdown_request(request)  # full: the client may try again
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
+
+    def handle_error(self, request, client_address) -> None:
+        error = sys.exc_info()[1]
+        if isinstance(error, OSError):  # reset, timeout, failed TLS handshake: the client's doing
+            print(f"connection from {client_address[0]}: {error}", flush=True)
+        else:
+            super().handle_error(request, client_address)
+
+
 def make_server(host: str, port: int, data_dir: Path | None, quiet: bool = False, auth_token: str | None = None,
                 tls_cert: str | None = None, tls_key: str | None = None,
                 mqtt: MqttSettings | None = None) -> ThreadingHTTPServer:
-    server = ThreadingHTTPServer((host, port), make_handler(StatusStore(data_dir), quiet, auth_token, mqtt))
+    server = StatusHTTPServer((host, port), make_handler(StatusStore(data_dir), quiet, auth_token, mqtt))
     if tls_cert:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(tls_cert, tls_key)
-        server.socket = context.wrap_socket(server.socket, server_side=True)
+        # The handshake happens on the first read, in the connection's own thread and within
+        # its timeout. Done while accepting, one silent client would keep everyone else out.
+        server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
     return server
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--host", default=os.environ.get("STATUS_HOST", "0.0.0.0"))
+    parser.add_argument("--host", default=os.environ.get("STATUS_HOST", "127.0.0.1"),
+                        help="address to listen on; 0.0.0.0 opens it to the network (use --auth-token and TLS)")
     parser.add_argument("--port", type=int, default=int(os.environ.get("STATUS_PORT", "8080")))
     parser.add_argument("--data-dir", default=os.environ.get("STATUS_DATA_DIR", "./status-data"))
     parser.add_argument("--quiet", action="store_true")

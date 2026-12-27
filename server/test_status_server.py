@@ -1,9 +1,13 @@
 """Contract tests for status_server.py:  python3 -m unittest server/test_status_server.py"""
 import json
 import re
+import shutil
 import socket
+import ssl
+import subprocess
 import tempfile
 import threading
+import time
 import unittest
 import unittest.mock
 import urllib.error
@@ -425,6 +429,84 @@ class RestoreTest(unittest.TestCase):
             history = status_server.StatusStore(self.dir).history("cam-a", 100)
         self.assertEqual(history[-1]["n"], 49)
         self.assertLess(len(history), 10)
+
+
+class LimitsTest(unittest.TestCase):
+    """A misbehaving client may cost itself its connection, not the others the server."""
+
+    def serve(self, **kwargs):
+        server, base = start_server(**kwargs)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server, base
+
+    def connect(self, server):
+        s = socket.create_connection(server.server_address, timeout=5)
+        self.addCleanup(s.close)
+        return s
+
+    def test_silent_connection_is_closed(self):
+        with unittest.mock.patch.object(status_server, "REQUEST_TIMEOUT_SEC", 0.3):
+            server, base = self.serve()
+        idle = self.connect(server)
+        half = self.connect(server)
+        half.sendall(b"POST /status HTTP/1.1\r\nHost: x\r\nContent-Length: 500\r\n\r\n{")
+        self.assertEqual(idle.recv(100), b"", "closed by the server")
+        self.assertEqual(half.recv(100), b"", "also in the middle of a request")
+        self.assertEqual(http(base, "GET", "/health")[0], 200)
+
+    def test_connections_are_limited_and_come_back(self):
+        with unittest.mock.patch.object(status_server, "MAX_CONNECTIONS", 2):
+            server, base = self.serve()
+        held = [self.connect(server) for _ in range(2)]
+        for s in held:  # answered, so both are being served; they stay open (keep-alive)
+            s.sendall(b"GET /health HTTP/1.1\r\nHost: x\r\n\r\n")
+            self.assertIn(b"200", s.recv(1000))
+        self.assertEqual(self.connect(server).recv(100), b"", "the third is turned away")
+        held[0].close()
+        for _ in range(50):
+            try:
+                self.assertEqual(http(base, "GET", "/health")[0], 200)
+                break
+            except (urllib.error.URLError, ConnectionError):
+                time.sleep(0.05)
+        else:
+            self.fail("the freed place was not given out again")
+
+    @unittest.skipUnless(shutil.which("openssl"), "needs openssl")
+    def test_stalled_tls_handshake_does_not_block_others(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cert, key = f"{tmp}/c.pem", f"{tmp}/k.pem"
+            subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert,
+                            "-days", "1", "-subj", "/CN=localhost"], check=True, capture_output=True)
+            server, _ = self.serve(tls_cert=cert, tls_key=key)
+        self.connect(server)  # connects and never says a word
+        context = ssl.create_default_context()
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+        url = f"https://127.0.0.1:{server.server_address[1]}/health"
+        with urllib.request.urlopen(url, timeout=5, context=context) as r:
+            self.assertEqual(r.status, 200)
+
+    def test_new_devices_are_refused_when_full(self):
+        _, base = self.serve()
+        with unittest.mock.patch.object(status_server, "MAX_DEVICES", 2):
+            for name in ("a", "b"):
+                self.assertEqual(http(base, "POST", "/status", {**SAMPLE, "deviceId": name})[0], 201)
+            self.assertEqual(http(base, "POST", "/status", {**SAMPLE, "deviceId": "c"})[0], 503)
+            self.assertEqual(http(base, "POST", "/status", {**SAMPLE, "deviceId": "a"})[0], 201, "known ones go on")
+
+    def test_report_files_do_not_grow_for_ever(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            size = len(json.dumps(SAMPLE))
+            with unittest.mock.patch.object(status_server, "MAX_FILE_BYTES", 5 * size):
+                store = status_server.StatusStore(Path(tmp))
+                for n in range(40):
+                    store.add("cam", {**SAMPLE, "uptimeSec": n})
+                    used = sum(f.stat().st_size for f in Path(tmp).iterdir())
+                    self.assertLess(used, 13 * size)
+            self.assertEqual(sorted(f.name for f in Path(tmp).iterdir()), ["cam.jsonl", "cam.jsonl.1"])
+            self.assertEqual(status_server.StatusStore(Path(tmp)).latest("cam")["uptimeSec"], 39, "restart finds the newest")
 
 
 class ControlWithoutBrokerTest(unittest.TestCase):

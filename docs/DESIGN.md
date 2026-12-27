@@ -110,6 +110,7 @@ flowchart TB
 | 채널 감시 | 1 | 멈춘 채널을 찾아 재연결 (`ChannelSupervisor`) | CV `wait_for(50 ms)` |
 | 상태 보고 | 1 | 주기 HTTP POST | CV `wait_for` |
 | MQTT 상태 발행 | 1 | `video/status` 주기 발행 (`PeriodicTask`) | CV `wait_for` |
+| 용량 확인 (`storage` 상한 설정 시) | 1 | 1초마다 상한 확인, 오래된 세그먼트 삭제 (`PeriodicTask`) | CV `wait_until` |
 | MQTT I/O | 1 | 수신·keep-alive·재접속 | `poll(200 ms)` |
 | 지표 서버 (`metrics.enabled`) | 1 + 요청 처리 | `GET /metrics` (cpp-httplib) | 소켓 accept |
 | main | 1 | 시작·종료·주기 로그 | `sleep_for(100 ms)` |
@@ -161,6 +162,7 @@ classDiagram
         +stop()
         +setFrameRate(fps)
         +reconnect() bool
+        +cancelReconnect()
         +stats() CameraStats
         +finished() bool
     }
@@ -824,7 +826,7 @@ SOLID를 목표로 삼지는 않았습니다. 인터페이스는 **테스트 대
 |---|---|---|
 | 카메라 재연결 | `IVideoSource::reconnect()`, `ChannelSupervisor` | 조립 루트, 상태 보고 |
 | MP4 | `ISegmentWriter` 구현 추가 | 공통부를 `SegmentFileWriter`로 추출 |
-| 디스크 관리 | `SegmentManifest` 이벤트 구독 | 없음 |
+| 디스크 관리 | `SegmentManifest` 이벤트 구독, `PeriodicTask`로 1초마다 확인 | 조립 루트, `SegmentFileWriter`(실패한 세그먼트를 알림) |
 | TLS | `IByteStream` 구현 추가 | `mqtt::Client`가 소켓 대신 스트림 사용 |
 | V4L2 | `IVideoSource` 구현 추가 | 조립 루트 |
 

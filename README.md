@@ -99,7 +99,7 @@ CSV format: a `time_s,value` header (temperature, humidity) or `time_s,x,y,z` (a
              "inputs": ["rtsp://192.168.0.10/stream1", "udp://0.0.0.0:5000"] } }
 ```
 
-The webcam is asked for `width`×`height` at `fps` in `video.webcamFormat` (default `mjpeg`). OpenCV's `VideoCapture` opens it, the camera picks its nearest mode, and frames are scaled to the configured size. MJPEG is the default because many UVC webcams open in raw YUYV at full size, which USB 2 carries at only a few fps. `"yuyv422"` asks for raw frames and `""` leaves the format to the camera. The camera keeps its own clock, so frames need not be evenly spaced: a C920 asked for 30 fps delivers one every 32 ms with a 48 ms step after about every tenth, 29.95 fps on average. When a link stretches those longer steps, as USB/IP did, `verify_sync.py` counts them as lost frames, sees 31 fps between the rest and needs `--max-fps 32`. A live input is slow to open and can pause for longer than a GMSL link does (USB hiccups, an RTSP keyframe wait), so for the webcam and network backends `health.stallTimeoutMs` defaults to 3000 and `health.reconnectMaxMs` to 10000 instead of 500 and 1000.
+The webcam is asked for `width`×`height` at `fps` in `video.webcamFormat` (default `mjpeg`). OpenCV's `VideoCapture` opens it, the camera picks its nearest mode, and frames are scaled to the configured size. MJPEG is the default because many UVC webcams open in raw YUYV at full size, which USB 2 carries at only a few fps. `"yuyv422"` asks for raw frames and `""` leaves the format to the camera. The camera keeps its own clock, so frames need not be evenly spaced: a C920 asked for 30 fps delivers one every 32 ms with a 48 ms step after about every tenth, 29.95 fps on average. When a link stretches those longer steps, as USB/IP did, `verify_sync.py` counts them as lost frames, sees 31 fps between the rest and needs `--max-fps 32`. A live input is slow to open and can pause for longer than a GMSL link does (USB hiccups, an RTSP keyframe wait), so for the V4L2, webcam and network backends `health.stallTimeoutMs` defaults to 3000 and `health.reconnectMaxMs` to 10000 instead of 500 and 1000.
 
 An HLS playlist (a URL whose path ends in `.m3u8`) arrives in whole segments, so ffmpeg reads it at the video's own rate and stays a few segments behind the live edge.
 
@@ -323,7 +323,7 @@ The smoke test can also be run on its own (defaults: 4ch, 1920×1080, 30 fps, 8 
 python3 scripts/smoke_test.py --bin build/src/gmsl_collector
 ```
 
-All 247 C++ tests pass in Release (with and without TLS), **AddressSanitizer + UBSan** and **ThreadSanitizer** builds, with zero sanitizer reports. The GCC 11 TSan false positive on `condition_variable::wait_for` and its workaround are described in [DEVLOG §6](docs/DEVLOG.md#6-threadsanitizer가-경고-450개를-냈다-도구-버그-확인과-우회).
+All 247 C++ tests (244 in a build without OpenCV, which leaves out its 3 device tests) pass in Release (with and without TLS), **AddressSanitizer + UBSan** and **ThreadSanitizer** builds, with zero sanitizer reports. The GCC 11 TSan false positive on `condition_variable::wait_for` and its workaround are described in [DEVLOG §6](docs/DEVLOG.md#6-threadsanitizer가-경고-450개를-냈다-도구-버그-확인과-우회).
 
 **Coverage**: the C++ tests execute **90.8 %** of the 4,465 lines in `src/` (measured without libcurl, so its client is not included; `main.cpp` runs only in the smoke test and is not counted).
 

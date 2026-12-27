@@ -239,12 +239,13 @@ python3 scripts/inspect_h264.py output
 `verify_sync.py` does not use the collector's internal statistics; it recomputes everything from the output files alone:
 
 1. Recomputes the skew of every set from the raw per-channel timestamps in `sync/sync_log_seg*.csv` and checks it is ≤ 2 ms
-2. Checks the logged skew matches the recomputed value
-3. Cross-checks each `chN/*.frames.csv` frame timestamp, and the segment it is in, against the sync log
-4. Checks every set landed in the same segment index on every channel (aligned split points)
-5. Checks every segment starts with a keyframe
-6. Checks per-channel frame period, jitter, and that fps is within the run's configured range (`video.minFps`–`video.maxFps` from `config_used.json`, 20–30 by default; override with `--min-fps`/`--max-fps`)
-7. Checks video segments were recorded at all, so a sync log without any video file fails
+2. Checks that at least 95 % of the sets are complete (`--min-complete`)
+3. Checks the logged skew matches the recomputed value
+4. Cross-checks each `chN/*.frames.csv` frame timestamp, and the segment it is in, against the sync log
+5. Checks every set landed in the same segment index on every channel (aligned split points)
+6. Checks every segment starts with a keyframe
+7. Checks per-channel frame period, jitter, and that fps is within the run's configured range (`video.minFps`–`video.maxFps` from `config_used.json`, 20–30 by default; override with `--min-fps`/`--max-fps`)
+8. Checks video segments were recorded at all, so a sync log without any video file fails
 
 `inspect_h264.py` also fails when there is no segment to inspect. Both skip a half-written row that a full disk can leave in `segments.csv`. The tools have their own tests (`scripts/test_verify_tools.py`), so a false PASS would be caught.
 
@@ -261,20 +262,30 @@ python3 scripts/inspect_h264.py samples/fsync_run
 ```
 
 ```
-  sets: 901   complete: 899   partial: 2        (partial 2 = simulated link loss, 0.05%)
+  channels: [0, 1, 2, 3]   sets: 901   complete: 899   partial: 2
   skew (complete sets): mean 321.7 us  p50 304.7  p95 582.9  p99 693.8  max 783.2 us
-      0-250  us    321  ###########################
-    250-500  us    467  ########################################
-    500-750  us    108  #########
-    750-1000 us      3
-   >=2000us          0
+  skew histogram:
+        0-250  us    321  ###########################
+      250-500  us    467  ########################################
+      500-750  us    108  #########
+      750-1000 us      3
+      >=2000us       0
+  ch0: period median 33.339 ms (30.0 fps), jitter sd 0.224 ms
+  ch1: period median 33.345 ms (30.0 fps), jitter sd 0.201 ms
+  ch2: period median 33.335 ms (30.0 fps), jitter sd 0.212 ms
+  ch3: period median 33.336 ms (30.0 fps), jitter sd 0.224 ms
   [PASS] complete sets within 2.0 ms: 899/899 in spec, max 783.2 us
-  [PASS] frame files agree with sync log: 3602 frames cross-checked, 0 mismatches
+  [PASS] complete-set ratio >= 95%: 899/901 = 99.78% (partial sets = frames lost on a link)
+  [PASS] logged skew == recomputed skew: 0 mismatches
+  [PASS] video segments recorded: 12 segment files, 3602 frames
+  [PASS] frame files agree with sync log: 3602 frames cross-checked, 0 mismatches, 0 segment files removed by retention
   [PASS] segments aligned across channels: 3 segments x 4 ch, 0 sets split across segment boundaries
-  [PASS] every segment starts with a keyframe
-  [PASS] per-channel frame rate in 20..30 fps: ch0=30.0, ch1=29.99, ch2=30.0, ch3=30.0
+  [PASS] every segment starts with a keyframe: 0 bad: []
+  [PASS] per-channel frame rate in 20..30 fps: ch0=30.0, ch1=30.0, ch2=30.0, ch3=30.0
 RESULT: PASS
 ```
+
+The empty histogram rows between 1000 and 2000 us are left out here. The two partial sets are frames lost on the simulated link (0.05 % per frame).
 
 **CPU and memory** (same machine, 1920×1080 at 30 fps, `ultrafast`, 20 s; user + system time and peak resident memory of the collector process, including the simulated cameras drawing their frames):
 
@@ -366,10 +377,10 @@ docker/      Mosquitto, Prometheus and Grafana configuration
 - **Linux only**: uses POSIX sockets. On Windows, run it in WSL2 or Docker.
 - **MP4 and crashes**: the MP4 index is written when a segment closes, so a crash leaves the current segment unplayable. Raw `.h264` (the default) stays decodable up to the cut.
 - **MQTT publishes at QoS 0, subscribes at QoS 1**: command acks are matched by request ID, so if an ack is lost the controller re-sends the request. Rationale in DESIGN.md §9.3.
-- **Docker**: the main stack was run by hand on Docker Desktop with WSL 2 (status reports, MQTT commands, link failure and recovery; a 41-segment recording passed verification with a maximum skew of 982 us). The Prometheus and Grafana containers start, but the dashboard itself has not been checked. CI builds the same stack, sends it commands and verifies its recording on every push.
+- **Docker**: the main stack was run by hand on Docker Desktop with WSL 2 (status reports, MQTT commands, link failure and recovery; a recording of 41 segments on each of 4 channels passed verification with a maximum skew of 982 us). The Prometheus and Grafana containers start, but the dashboard itself has not been checked. CI builds the same stack, sends it commands and verifies its recording on every push.
 - **Webcam tested only through WSL**: a Logitech C920 was recorded through OpenCV at 1280×720 for 20 s, attached to WSL 2 with usbipd-win: 553 frames, no reconnect, and `inspect_h264.py` passed. `verify_sync.py` passed every check but the frame rate (31.3 fps between frames, 28.7 fps on average; see above). The same camera plugged straight into the PC was read by a small Windows program and passed to the collector as an HTTP stream: 575 frames in 20 s, none lost in the collector, and both tools passed. The `webcam` backend itself has still not run on a Linux machine with the camera on its own USB port. See DEVLOG §17, §20 and §22. A real RTSP camera has not been tried: RTSP is tested with a small in-process RTSP server (`tests/support/FakeRtspServer`) that a real ffmpeg connects to (H.264 over RTP/TCP), including a dropped connection. HLS was tested with a local 30 fps stream only (601 frames in 20 s).
-- **Known open issues**: a full code review fixed every high- and medium-priority problem it found and the low-priority ones as well (DEVLOG §14–§16).
-- **No real camera tested**: the V4L2 backend was written without hardware. Everything above the ioctl layer is tested with a fake device, and a missing device is tested for real; expect driver-specific adjustments.
+- **One slow channel slows all**: if one channel cannot encode or store fast enough for more than about a second, the sync thread waits for it, so frames are dropped on every channel. This keeps the same sets in every channel's recording; see [DESIGN.md §7](docs/DESIGN.md#7-producerconsumer와-흐름-제어).
+- **No real GMSL camera tested**: the V4L2 backend was written without hardware. Everything above the ioctl layer is tested with a fake device, and a missing device is tested for real; expect driver-specific adjustments.
 
 ## 8. Additional features
 

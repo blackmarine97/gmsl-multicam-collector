@@ -36,7 +36,8 @@
 | HTTP POST 상태 보고 | `StatusReporter` → `IHttpClient`(libcurl, 없으면 cpp-httplib). 주기 보고 + 즉시 보고 + 지수 백오프 | §9, §16 |
 | MQTT 제어 명령 수신 | MQTT 3.1.1 클라이언트 직접 구현(코덱/전송 분리), `CommandDispatcher` + 명령별 핸들러 | §9 |
 | OpenAPI 서버 Docker 연동 | spec-first `openapi.yaml` → Python 서버 구현, Swagger UI, Prism 목 서버, compose | §9 |
-| C++17, SOLID, Producer–Consumer | §7, §10 | |
+| 스레드 종료·예외 전파 (`std::future`/`std::promise`) | `StageThread`, 세그먼트 닫기, 재연결 요청 | §16.2 |
+| C++17, SOLID, Producer–Consumer | 역할별 클래스 분리, 추상에 의존, 단계 사이를 제한된 큐로 연결 | §7, §10 |
 | 유닛·통합 테스트 | C++ 유닛·통합, Python 서버·도구(개수는 README §4), 스모크, 실제 브로커 시험, 새니타이저 빌드 | §12 |
 
 과제 조건에 없지만 추가한 기능(카메라 재연결, MP4, 디스크 관리, Prometheus, TLS, V4L2 등)은 [§15](#15-과제-범위를-넘어-추가한-기능)에 있습니다.
@@ -106,9 +107,11 @@ flowchart TB
 | 저장 | 4 | 세그먼트 파일 기록(`AsyncSegmentWriter`) | 큐 pop |
 | x264 내부 | 가변 | 슬라이스 스레드 (`encoderThreads`) | — |
 | 센서 샘플러 / 레코더 | 1 / 1 | 폴링 / CSV 기록 | CV `wait_for` / 큐 pop |
+| 채널 감시 | 1 | 멈춘 채널을 찾아 재연결 (`ChannelSupervisor`) | CV `wait_for(50 ms)` |
 | 상태 보고 | 1 | 주기 HTTP POST | CV `wait_for` |
 | MQTT 상태 발행 | 1 | `video/status` 주기 발행 (`PeriodicTask`) | CV `wait_for` |
 | MQTT I/O | 1 | 수신·keep-alive·재접속 | `poll(200 ms)` |
+| 지표 서버 (`metrics.enabled`) | 1 + 요청 처리 | `GET /metrics` (cpp-httplib) | 소켓 accept |
 | main | 1 | 시작·종료·주기 로그 | `sleep_for(100 ms)` |
 
 파일·네트워크 입력을 쓰면 카메라 스레드 대신 채널마다 입력 스레드 1개와 ffmpeg 자식 프로세스 1개가 생깁니다. 웹캠은 입력 스레드에서 OpenCV로 읽습니다(§16.1).
@@ -674,7 +677,8 @@ sequenceDiagram
 | 센서 샘플 | 샘플러 → 레코더 | DropOldest (4096) | 디스크가 느려도 샘플러 타이밍이 흔들리지 않게 합니다. |
 
 - 블로킹 큐가 차면 동기화 스레드가 멈추고, 그 압력이 캡처 큐까지 전달되어 거기서 오래된 프레임이 버려집니다(`inputDropped`).
-- 프레임이 사라지는 지점은 세 가지이고 각각 따로 집계합니다: 링크 손실(`framesLost`), 과부하에 따른 캡처 큐 드롭(`inputDropped`), maxWait보다 늦게 도착한 프레임(`lateFrames`).
+- **한 채널만 계속 느려도 네 채널이 모두 영향을 받습니다.** 그 채널의 큐가 차면 동기화 스레드가 기다리기 때문입니다. 느린 채널만 프레임을 버리면 나머지는 온전하지만 채널마다 저장된 세트가 달라집니다. 동기화된 녹화가 목적이므로 모든 채널이 같은 세트를 갖는 쪽을 택했습니다. 잠깐 느려지는 것은 큐(30 fps에서 약 1초)가 흡수합니다. 인코딩·저장 **오류**는 다릅니다. 해당 채널만 새 파일로 넘어가고 다른 채널은 기다리지 않습니다(§11).
+- 프레임이 사라지는 지점마다 따로 집계합니다: 카메라 스레드가 펄스를 8개 넘게 놓침(`triggersMissed`), 링크 손실(`framesLost`), 과부하에 따른 캡처 큐 드롭(`inputDropped`), maxWait보다 늦게 도착(`lateFrames`).
 - 동기화 스레드는 큐에 쌓인 프레임을 **전부 꺼낸 뒤** 시간 초과를 판정합니다. 한 장씩 꺼내며 판정하던 처음 구현은 과부하 뒤에 멀쩡한 프레임을 "늦었다"며 대량으로 버렸습니다(DEVLOG §9.1).
 - 메모리 상한은 `(64 + 30×N + 여유)` 프레임입니다. 2MP I420(3.1 MB) 기준 최악 약 600 MB이고, `FrameBufferPool`이 보관 개수 상한(`maxRetained`)을 둡니다.
 - `FrameBufferPool`이 없으면 4ch×30fps에서 초당 약 370 MB를 할당·해제합니다. 버퍼는 `shared_ptr`과 커스텀 deleter로 마지막 사용자가 놓는 순간 풀에 돌아가고, 풀이 먼저 사라지면 그냥 해제됩니다(`weak_ptr`). 프레임 복사는 포인터 복사뿐입니다.
@@ -722,7 +726,7 @@ sequenceDiagram
     SV-->>U: 200 {"deviceId","command","ack"}
 ```
 
-명령마다 연결을 새로 맺습니다. 서버가 상태를 갖지 않으므로 브로커가 재시작해도 복구할 세션이 없고, 제어 명령은 드물어 연결 비용은 문제가 되지 않습니다. 구독을 발행보다 먼저 해서 ack를 놓치지 않고, 다른 요청의 ack가 섞여 와도 요청 ID로 골라냅니다. 서버의 MQTT 코드(`server/mqtt_control.py`)도 상태 서버와 같은 이유로 표준 라이브러리만 씁니다.
+명령마다 연결을 새로 맺습니다. 서버가 MQTT 연결을 유지하지 않으므로 브로커가 재시작해도 복구할 세션이 없고, 제어 명령은 드물어 연결 비용은 문제가 되지 않습니다. 구독을 발행보다 먼저 해서 ack를 놓치지 않고, 다른 요청의 ack가 섞여 와도 요청 ID로 골라냅니다. 서버의 MQTT 코드(`server/mqtt_control.py`)도 상태 서버와 같은 이유로 표준 라이브러리만 씁니다.
 
 ### 9.2 OpenAPI: spec-first
 `server/openapi.yaml`이 계약입니다. 이 하나의 명세로
@@ -741,7 +745,7 @@ sequenceDiagram
 - **코덱(순수 함수)과 전송(소켓 + 스레드)을 분리**해서 코덱은 명세 표의 바이트와 1:1로 대조하는 단위 테스트로, 전송은 실제 TCP를 쓰는 가짜 브로커로 테스트합니다.
 - 트레이드오프: QoS 2, 세션 지속, 오프라인 큐는 구현하지 않았습니다. 이런 기능이 필요해지면 `mqtt::Client`를 paho로 바꾸는 게 맞고, 이 교체는 `MqttControlChannel`과 `Application` 두 곳에만 영향이 갑니다. TLS는 `IByteStream` 뒤에 추가했습니다(§15.5).
 - 실제 Mosquitto와의 상호 운용은 `scripts/test_real_broker.sh`로 확인합니다.
-- 송신이 QoS 0인 이유: ACK와 online은 요청 ID로 짝을 맞추거나 retained로 최신 상태만 의미가 있는 메시지라, 재전송 관리(QoS 1 송신 큐)의 복잡도를 감수할 이득이 작습니다. 수신 명령은 QoS 1로 구독해 브로커에서 장치까지의 전달을 보장합니다.
+- 송신이 QoS 0인 이유: ack와 online은 요청 ID로 짝을 맞추거나 retained로 최신 상태만 의미가 있는 메시지라, 재전송 관리(QoS 1 송신 큐)의 복잡도를 감수할 이득이 작습니다. 수신 명령은 QoS 1로 구독해 브로커에서 장치까지의 전달을 보장합니다.
 
 ## 10. SOLID 적용
 
@@ -751,7 +755,7 @@ sequenceDiagram
 | **O** 개방-폐쇄 | 새 명령 = `ICommandHandler` 하나를 등록하면 끝(switch 수정 없음). 새 동기화 소비자 = `ISyncedSetListener` 구현 후 `addListener`. 새 센서 = `ISensorSource` 구현 후 `addSensor`. |
 | **L** 리스코프 치환 | 테스트에서 `FakeEncoder`, `FakeWriter`, `FakeHttp`, `ManualClock`을 실제 구현 자리에 그대로 넣습니다. 인터페이스 계약(예: `flush()` 후 `isOpen() == false`)을 실제 구현 테스트로 함께 확인합니다. |
 | **I** 인터페이스 분리 | 명령 핸들러는 `Application` 전체가 아니라 `IRecordingControl`(녹화 제어 8개 메서드)에만 의존합니다. `IStatusProvider`는 메서드 하나. `IFrameSink`는 `onFrame` 하나. |
-| **D** 의존성 역전 | 상위 정책(동기화·녹화·보고)이 `IClock`, `IVideoEncoder`, `ISegmentWriter`, `IHttpClient` 같은 추상에 의존합니다. 구현체를 고르는 곳은 조립 루트(`Application::build`)입니다. 실제 V4L2 카메라나 하드웨어 인코더(NVENC)로 바꿀 때 이 함수만 수정합니다. |
+| **D** 의존성 역전 | 상위 정책(동기화·녹화·보고)이 `IClock`, `IVideoEncoder`, `ISegmentWriter`, `IHttpClient` 같은 추상에 의존합니다. 구현체를 고르는 곳은 조립 루트(`Application::build`)입니다. 실제 V4L2 카메라나 하드웨어 인코더(NVENC)로 바꿀 때 기존 코드에서 고칠 곳은 이 함수뿐입니다. |
 
 SOLID를 목표로 삼지는 않았습니다. 인터페이스는 **테스트 대역이 필요하거나 실제 하드웨어와 교체될 지점에만** 두었습니다. 예를 들어 `SegmentScheduler`, `FrameSynchronizer`, `Histogram`은 대체 구현이 필요 없는 값 객체·알고리즘이라 인터페이스 없이 구체 클래스로 둡니다.
 
@@ -761,7 +765,7 @@ SOLID를 목표로 삼지는 않았습니다. 인터페이스는 **테스트 대
 |---|---|
 | 설정 값 오류 | 시작 전에 `AppConfig::validate()`가 정확한 메시지로 거부합니다(예: matchWindow ≥ 주기/2, 지연 ≥ 주기, 잘못된 deviceId, 음수·범위 밖 값, 오타 난 키). 종료 코드 2. |
 | 잘못된 인코더 설정 | 시작할 때 인코더를 시험으로 한 번 열어 바로 실패합니다. 종료 코드 1. |
-| 원격 명령 값 오류 | `RecordingController`가 범위를 검사해 상태를 바꾸지 않고 사유를 반환하고, 오류 ACK를 보냅니다. 파싱할 수 없는 페이로드(잘못된 UTF-8, `1e400`)에도 ACK를 보냅니다. 64 KB를 넘거나 32단계보다 깊게 중첩된 명령은 파싱 전에 거부합니다(값 복사가 중첩마다 재귀하므로 스택 보호). 핸들러 예외는 `CommandDispatcher`가 실패 결과로 바꿉니다. |
+| 원격 명령 값 오류 | `RecordingController`가 범위를 검사해 상태를 바꾸지 않고 사유를 반환하고, 오류 ack를 보냅니다. 파싱할 수 없는 페이로드(잘못된 UTF-8, `1e400`)에도 ack를 보냅니다. 64 KB를 넘거나 32단계보다 깊게 중첩된 명령은 파싱 전에 거부합니다(값 복사가 중첩마다 재귀하므로 스택 보호). 핸들러 예외는 `CommandDispatcher`가 실패 결과로 바꿉니다. |
 | 카메라 링크 끊김 | `ChannelSupervisor`가 감지해 백오프로 재연결합니다. 그동안 나머지 채널은 부분 세트로 계속 기록합니다(§15.1). |
 | 잘못된 MQTT 바이트 | `ProtocolError` → 세션을 끊고 백오프 후 재접속. |
 | 브로커 / 상태 서버 다운 | 재접속·백오프. 캡처 파이프라인에는 영향 없음(통합 테스트로 확인). |
@@ -779,7 +783,7 @@ SOLID를 목표로 삼지는 않았습니다. 인터페이스는 **테스트 대
 | 순수 로직 | 동기화 알고리즘, 세그먼트 결정, MQTT 코덱, 명령 파싱, 히스토그램 | 스레드·시계 없이 결정적으로 테스트. 경계값(명세 표), 속성 테스트(도착 순서 무관성) |
 | 동시성 구성 요소 | BoundedQueue(MPSC 무손실, 블록·close 의미), 버퍼 풀, 샘플러, 리포터 | 실제 스레드. 타이밍 의존 단언은 넉넉한 범위로 |
 | 어댑터 | x264(SPS/PPS/IDR, keyint, 강제 IDR), 파일 라이터(.part rename), HTTP 클라이언트 | 실제 라이브러리 사용 |
-| 통합 | 전체 파이프라인, FSYNC/free-run, HTTP, MQTT(재접속 포함), 실행 중 원격 제어 | 실제 스레드·TCP. 외부 프로세스 없이 `ctest`만으로 실행 |
+| 통합 | 전체 파이프라인, FSYNC/free-run, HTTP, MQTT(재접속 포함), 실행 중 원격 제어 | 실제 스레드·TCP. 브로커와 서버는 테스트 안에서 띄우므로 `ctest`만으로 실행. 파일·네트워크 입력 테스트는 ffmpeg를 자식 프로세스로 실행(없으면 건너뜀) |
 | 시스템 | 2MP×4×30fps 30초 | `run_demo.sh` + `verify_sync.py` + `inspect_h264.py` |
 | 스모크 | 수집기·서버를 실제 프로세스로 띄워 39개 항목 검사 | `scripts/smoke_test.py` |
 | 실제 상대방 | Mosquitto(평문·TLS), HTTPS 서버, ffmpeg 디코딩 | `scripts/test_real_broker.sh`, CI |
@@ -814,7 +818,7 @@ SOLID를 목표로 삼지는 않았습니다. 인터페이스는 **테스트 대
 
 ## 15. 과제 범위를 넘어 추가한 기능
 
-모두 기존 인터페이스 뒤에 구현체를 더하는 방식으로 넣었습니다. 파이프라인 코드의 변경이 작았다는 것 자체가 §10 설계의 검증입니다.
+모두 기존 인터페이스 뒤에 구현체를 더하는 방식으로 넣었습니다. 기존 코드에서 바뀐 부분은 아래 표와 같습니다.
 
 | 기능 | 추가한 지점 | 바뀐 기존 코드 |
 |---|---|---|
@@ -900,7 +904,7 @@ flowchart LR
 
 ## 16. 입력 소스, 저장 스레드, libcurl
 
-과제 명세와 다시 대조하며 채운 부분입니다. 모두 기존 인터페이스(`IVideoSource`, `IVideoDevice`, `ISensorSource`, `ISegmentWriter`, `IHttpClient`) 뒤에 들어가므로 파이프라인 코드는 바뀌지 않았습니다.
+과제가 요구한 입력 방식, 스레드 간 결과 전달, 저장 전용 스레드, libcurl의 자세한 설계입니다. 입력, 저장, HTTP는 기존 인터페이스(`IVideoSource`, `IVideoDevice`, `ISensorSource`, `ISegmentWriter`, `IHttpClient`)의 구현으로 넣어 그것을 쓰는 코드가 바뀌지 않습니다. 동기화와 인코딩 스레드는 예외를 전달하도록 `StageThread`로 바꿨습니다(§16.2).
 
 ### 16.1 파일·웹캠·네트워크 영상 (`video.backend`)
 
